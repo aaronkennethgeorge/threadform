@@ -1,0 +1,46 @@
+# THREADFORM
+
+**Where imagination becomes wearable.**
+
+THREADFORM is an experimental, collaborative AI fashion platform kept as a **prototype**. People upload hand-drawn
+garment sketches. A FastAPI backend reads them, combines 3–5 sketches into one fashion design, paints flat panel
+artwork, applies it to a UV-mapped 3D garment template in Blender, and the existing Next.js / React Three Fiber
+studio shows the GLB.
+
+## Honesty rules
+
+- Backend default is **mock mode** (no paid API calls). Mock output is stored and shown as **mock**, never as AI.
+- **Live AI mode** requires `GEMINI_API_KEY` (or `AI_MODE=live`).
+- A job is marked `completed` only after artwork, Blender GLB, validation, upload and database writes all succeed.
+  Any failure marks the job `failed` and stores the stage and error. No garment is published on failure.
+- 3D output is a **template-based stylised preview** (tshirt / hoodie / jacket), not a manufacturing-ready garment.
+- Sample sketches, sample concepts and the sample GLB remain hand-made sample content and stay labelled.
+
+## Stack
+
+- Frontend (existing, design unchanged): Next.js 16 App Router, React 19, TypeScript strict, Tailwind CSS v4,
+  React Three Fiber / three.js / drei, Zustand.
+- Backend: Python 3.12, FastAPI, Google Gemini API via the official `google-genai` SDK, Supabase
+  (PostgreSQL, Auth, Storage), Inngest, Blender 4.x Python API.
+
+## Run locally
+
+```bash
+# 1. Backend (mock mode works with no keys; needs Blender 4.x for GLB generation)
+cd backend
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+cp .env.example .env
+BLENDER_BIN=blender .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# 2. Frontend (another terminal, repository root)
+npm install
+echo 'NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1' > .env.local
+npm run build && npm run start          # http://localhost:3000
+```
+
+Open `/studio` and use the **Fusion studio** panel: pick 3–5 sketches (or shuffle), optional direction, **Start
+fusion**, watch the stages, then **Open in the 3D studio**. Without `NEXT_PUBLIC_API_BASE_URL` the site is the
+original frontend-only prototype (sample data, browser mock upload, disabled fusion panel).
+
+More documentation: `backend/README.md` (backend guide), `backend/.env.example` (every environment variable).
