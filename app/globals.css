@@ -1,0 +1,198 @@
+@import "tailwindcss";
+
+/* -------------------------------------------------------------------------- */
+/* Design tokens                                                              */
+/* -------------------------------------------------------------------------- */
+
+@theme inline {
+  --color-ink: #0b0b0c;
+  --color-ink-soft: #121213;
+  --color-ink-raised: #18181a;
+  --color-line: #262628;
+  --color-bone: #ece7dd;
+  --color-bone-dim: #a9a49a;
+  --color-bone-faint: #736f68;
+  --color-paper: #e8e2d7;
+  --color-paper-soft: #ded7c9;
+  --color-paper-line: #c9c1b1;
+  --color-paper-dim: #6f695f;
+  --color-citron: #d8f26b;
+  --color-tobacco: #b98a5e;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: var(--font-instrument), "Iowan Old Style", "Times New Roman", Georgia, serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Base                                                                       */
+/* -------------------------------------------------------------------------- */
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-ink);
+    color: var(--color-bone);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    background: var(--color-citron);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-citron);
+    outline-offset: 3px;
+  }
+
+  .on-paper :focus-visible {
+    outline-color: var(--color-ink);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared editorial helpers                                                   */
+/* -------------------------------------------------------------------------- */
+
+@layer components {
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    font-weight: 400;
+  }
+
+  .display {
+    font-family: var(--font-serif);
+    font-weight: 400;
+    line-height: 0.94;
+    letter-spacing: -0.015em;
+  }
+
+  .skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 100;
+    transform: translateY(-200%);
+    background: var(--color-citron);
+    color: var(--color-ink);
+    padding: 0.65rem 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    transition: transform 0.2s ease;
+  }
+
+  .skip-link:focus {
+    transform: translateY(0);
+  }
+
+  .field-label {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-bone-dim);
+    margin-bottom: 0.65rem;
+  }
+
+  .field-input {
+    width: 100%;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--color-bone) 22%, transparent);
+    padding: 0.7rem 0;
+    color: var(--color-bone);
+    font-size: 1rem;
+    line-height: 1.5;
+    border-radius: 0;
+    transition: border-color 0.25s ease;
+  }
+
+  .field-input::placeholder {
+    color: var(--color-bone-faint);
+  }
+
+  .field-input:hover {
+    border-color: color-mix(in srgb, var(--color-bone) 45%, transparent);
+  }
+
+  .field-input:focus {
+    outline: none;
+    border-color: var(--color-citron);
+  }
+
+  .field-input[aria-invalid="true"] {
+    border-color: #e0856c;
+  }
+
+  .grain-overlay {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      color-mix(in srgb, var(--color-bone) 9%, transparent) 1px,
+      transparent 0
+    );
+    background-size: 4px 4px;
+  }
+
+  .reveal {
+    animation: reveal-up 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+
+  .reveal-late {
+    animation: reveal-up 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) 0.18s both;
+  }
+
+  .reveal-later {
+    animation: reveal-up 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) 0.36s both;
+  }
+}
+
+@keyframes reveal-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Thin, quiet scrollbars for horizontal rails and panels. */
+@layer utilities {
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}

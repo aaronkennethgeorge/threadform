@@ -48,9 +48,12 @@ const { patterns: imagePatterns, allowLocal: backendOnLocalNetwork } = backendIm
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   images: {
+    // Sketches and garment stills are local, pre-sized assets in /public/images.
     formats: ["image/webp"],
     remotePatterns: imagePatterns,
-    // Backend normally runs on localhost / a private LAN address in the prototype.
+    // The prototype backend normally runs on localhost / a private LAN address.
+    // Next refuses to optimise images from private IPs unless this is set.
+    // It is only enabled when NEXT_PUBLIC_API_BASE_URL points at such a host.
     dangerouslyAllowLocalIP: backendOnLocalNetwork,
   },
   async headers() {

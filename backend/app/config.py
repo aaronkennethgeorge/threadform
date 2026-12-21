@@ -1,0 +1,168 @@
+"""Runtime configuration for the THREADFORM backend.
+
+Every secret comes from the environment (or a local ``.env`` file). Nothing in
+this module is exposed to the browser.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ASSETS_DIR = BACKEND_DIR / "assets"
+BLENDER_SCRIPTS_DIR = BACKEND_DIR / "blender"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # ------------------------------------------------------------------ app
+    app_name: str = "THREADFORM API"
+    environment: Literal["development", "test", "production"] = "development"
+    api_prefix: str = "/api/v1"
+    public_base_url: str = "http://localhost:8000"
+    cors_origins: str = "http://localhost:3000"
+
+    # ---------------------------------------------------------------- modes
+    # auto: use live AI + Supabase when their credentials are set, else mock.
+    # mock: never call paid APIs; deterministic local pipeline.
+    # live: require GEMINI_API_KEY (startup fails without it).
+    ai_mode: Literal["auto", "mock", "live"] = "auto"
+    image_provider: Literal["gemini"] = "gemini"
+
+    # --------------------------------------------------------------- Gemini
+    gemini_api_key: str | None = None
+    gemini_text_model: str = "gemini-3.5-flash"
+    gemini_image_model: str = "gemini-3.1-flash-image"
+    gemini_max_retries: int = 1
+    gemini_timeout_seconds: int = 120
+
+    # ----------------------------------------------------------------- auth
+    require_auth: bool = False
+
+    # ------------------------------------------------------------- Supabase
+    supabase_url: str | None = None
+    supabase_service_role_key: str | None = None
+    supabase_storage_bucket_sketches: str = "sketches"
+    supabase_storage_bucket_garments: str = "garments"
+
+    # ---------------------------------------------------------------- Inngest
+    inngest_event_key: str | None = None
+    inngest_signing_key: str | None = None
+    inngest_dev: bool = False
+
+    # --------------------------------------------------------------- storage
+    local_data_dir: Path = BACKEND_DIR / ".local"
+
+    # ---------------------------------------------------------------- limits
+    upload_max_bytes: int = 5 * 1024 * 1024
+    min_sketches_per_fusion: int = 3
+    max_sketches_per_fusion: int = 5
+    max_artwork_panels: int = 5
+    max_active_jobs_per_user: int = 1
+    max_fusions_per_hour: int = 6
+    max_uploads_per_hour: int = 30
+    fusion_dedupe_minutes: int = 30
+    max_text_chars: int = 600
+
+    # ----------------------------------------------------------------- costs
+    # Optional unit prices used only to ESTIMATE spend from usage metadata.
+    # Leave at 0 to disable estimates. Check the official pricing page and set
+    # these in your own environment; rates change.
+    gemini_text_input_usd_per_mtok: float = 0.0
+    gemini_text_output_usd_per_mtok: float = 0.0
+    gemini_image_usd_per_image: float = 0.0
+
+    # ---------------------------------------------------------------- Blender
+    blender_bin: str = "blender"
+    blender_timeout_seconds: int = 240
+
+    @field_validator("public_base_url", "supabase_url", mode="before")
+    @classmethod
+    def _strip_trailing_slash(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.rstrip("/")
+        return value
+
+    @field_validator("api_prefix")
+    @classmethod
+    def _normalise_prefix(cls, value: str) -> str:
+        if not value.startswith("/"):
+            value = "/" + value
+        return value.rstrip("/")
+
+    # ------------------------------------------------------------- derived
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def supabase_configured(self) -> bool:
+        return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key)
+
+    @property
+    def live_ai(self) -> bool:
+        if self.ai_mode == "mock":
+            return False
+        if self.ai_mode == "live":
+            return True
+        return self.gemini_configured
+
+    @property
+    def mode(self) -> Literal["live", "mock"]:
+        """'live' means the AI provider is configured; otherwise mock."""
+        return "live" if self.live_ai else "mock"
+
+    @property
+    def inngest_enabled(self) -> bool:
+        return bool(self.inngest_event_key or self.inngest_dev)
+
+    @property
+    def media_dir(self) -> Path:
+        return self.local_data_dir / "media"
+
+    @property
+    def work_dir(self) -> Path:
+        return self.local_data_dir / "work"
+
+    @property
+    def db_path(self) -> Path:
+        return self.local_data_dir / "threadform.sqlite3"
+
+    @property
+    def seed_dir(self) -> Path:
+        return ASSETS_DIR / "seed"
+
+    @property
+    def templates_dir(self) -> Path:
+        return ASSETS_DIR / "templates"
+
+    def validate_runtime(self) -> None:
+        """Fail fast when an explicitly requested mode lacks its credentials."""
+        if self.ai_mode == "live" and not self.gemini_configured:
+            raise RuntimeError(
+                "AI_MODE=live requires GEMINI_API_KEY. Set it or use AI_MODE=mock / auto."
+            )
+        if self.environment == "production" and not self.supabase_configured:
+            raise RuntimeError(
+                "ENVIRONMENT=production requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+            )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
