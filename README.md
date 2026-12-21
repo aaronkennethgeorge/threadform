@@ -23,24 +23,28 @@ studio shows the GLB.
 - Backend: Python 3.12, FastAPI, Google Gemini API via the official `google-genai` SDK, Supabase
   (PostgreSQL, Auth, Storage), Inngest, Blender 4.x Python API.
 
+## Repository snapshot
+
+This GitHub copy currently contains the project README, environment templates, Python requirements, the Next image
+configuration and the `.gitignore`. The full working tree (existing frontend, backend modules, Blender scripts,
+Supabase migration, tests, GLB and image assets) is in the development workspace; from there:
+
+```bash
+git remote add origin https://github.com/aaronkennethgeorge/threadform.git
+git add -A && git commit -m "THREADFORM prototype" && git push -u origin main
+```
+
 ## Run locally
 
 ```bash
-# 1. Backend (mock mode works with no keys; needs Blender 4.x for GLB generation)
-cd backend
-python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env
+cd backend && python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt && cp .env.example .env
 BLENDER_BIN=blender .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 
-# 2. Frontend (another terminal, repository root)
 npm install
 echo 'NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1' > .env.local
 npm run build && npm run start          # http://localhost:3000
 ```
 
-Open `/studio` and use the **Fusion studio** panel: pick 3–5 sketches (or shuffle), optional direction, **Start
-fusion**, watch the stages, then **Open in the 3D studio**. Without `NEXT_PUBLIC_API_BASE_URL` the site is the
-original frontend-only prototype (sample data, browser mock upload, disabled fusion panel).
-
-More documentation: `backend/README.md` (backend guide), `backend/.env.example` (every environment variable).
+Open `/studio` and use the **Fusion studio** panel: pick 3–5 sketches, optional direction, **Start fusion**, then
+**Open in the 3D studio**. Without `NEXT_PUBLIC_API_BASE_URL` the site stays in frontend-only mode.
