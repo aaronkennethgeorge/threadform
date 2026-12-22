@@ -91,6 +91,16 @@ Run `supabase/migrations/0001_init.sql` in the Supabase SQL editor. Tables: `pro
 published content and owners to read their own jobs; clients cannot write jobs, garments or usage. Storage buckets
 `sketches` and `garments` are created by the migration.
 
+## Hosting on a server
+
+To run this backend on a public HTTPS server with Python and Blender (and enable sketch fusion on the hosted
+frontend), follow `../docs/backend-hosting.md` (or `docs/backend-hosting.md` in the repository root).
+Ready-made config files are in `deploy/`:
+
+- `deploy/threadform-api.env.example` — server environment template (copy to `/etc/threadform/threadform-api.env`)
+- `deploy/threadform-api.service` — systemd unit (uvicorn, 1 worker, localhost only)
+- `deploy/Caddyfile` — HTTPS reverse proxy (Caddy 2)
+
 ## Environment
 
 See `.env.example` for every variable with comments. Never commit `.env`. The service-role key and Gemini key are
