@@ -1,0 +1,41 @@
+name: Apply THREADFORM sketch studio update
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apply-sketch-studio.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and apply update
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          data = urllib.request.urlopen('https://filebin.net/threadform-sketch-studio-22dec-0612/threadform-update.tgz').read()
+          if data[:2] != b'\x1f\x8b':
+              start = data.find(b'\r\n\r\n') + 4
+              end = data.rfind(b'\r\n--')
+              if start > 3 and end > start:
+                  data = data[start:end]
+          if data[:2] != b'\x1f\x8b':
+              raise SystemExit('Downloaded payload is not a gzip archive')
+          open('/tmp/threadform-update.tgz', 'wb').write(data)
+          PY
+          tar -xzf /tmp/threadform-update.tgz -C .
+          rm -f components/viewer/GarmentViewer.tsx components/viewer/GarmentModel.tsx components/viewer/StudioRig.tsx components/viewer/ViewerControls.tsx
+          git config user.name "THREADFORM Bot"
+          git config user.email "threadform-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "Add Fashion Sketch Studio and remove 3D viewer"
+            git push origin HEAD:main
+          fi
