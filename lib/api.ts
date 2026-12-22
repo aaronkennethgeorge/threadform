@@ -47,6 +47,15 @@ const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/+$/
 /** True when a backend base URL is configured; false means mock mode. */
 export const isBackendConfigured = API_BASE_URL.length > 0;
 
+const API_ORIGIN = (() => {
+  if (!API_BASE_URL) return "";
+  try {
+    return new URL(API_BASE_URL).origin;
+  } catch {
+    return "";
+  }
+})();
+
 /** Base URL for GLB assets. Relative paths are resolved against it. */
 export const MODEL_BASE_URL = (process.env.NEXT_PUBLIC_MODEL_BASE_URL ?? "/models").replace(/\/+$/, "");
 
@@ -92,12 +101,58 @@ export function getGuestId(): string {
   }
 }
 
+/**
+ * blitz.cloud Free apps sleep after 30 minutes without a browser visit.
+ * Loading /health in a hidden iframe sends a browser document request that
+ * can wake the app. The first request starts this in the background; if the
+ * API answers 503 with X-Blitz-Gate: asleep, request() waits for it and
+ * retries once.
+ */
+let wakePromise: Promise<void> | null = null;
+
+function wakeBackend(): Promise<void> {
+  if (typeof window === "undefined" || !API_ORIGIN) return Promise.resolve();
+  if (wakePromise) return wakePromise;
+  wakePromise = new Promise<void>((resolve) => {
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.tabIndex = -1;
+    frame.setAttribute("aria-hidden", "true");
+    frame.title = "Backend warm-up";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      frame.remove();
+      wakePromise = null;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 75000);
+    frame.onload = finish;
+    frame.onerror = finish;
+    frame.src = `${API_ORIGIN}/health?wake=${Date.now()}`;
+    (document.body ?? document.documentElement).appendChild(frame);
+  });
+  return wakePromise;
+}
+
+async function isAsleepResponse(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  if ((response.headers.get("x-blitz-gate") ?? "").toLowerCase() === "asleep") return true;
+  try {
+    const body = (await response.clone().json()) as { status?: string };
+    return body.status === "asleep";
+  } catch {
+    return false;
+  }
+}
+
 /** Typed fetch wrapper used only when a backend URL is configured. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const guestId = getGuestId();
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+  const send = () =>
+    fetch(`${API_BASE_URL}${path}`, {
       ...init,
       headers: {
         Accept: "application/json",
@@ -106,6 +161,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
       cache: "no-store",
     });
+  let response: Response;
+  try {
+    void wakeBackend();
+    response = await send();
+    if (await isAsleepResponse(response)) {
+      await wakeBackend();
+      response = await send();
+    }
   } catch {
     throw new ApiError("The service could not be reached. Check your connection and try again.", 0, "network_error");
   }

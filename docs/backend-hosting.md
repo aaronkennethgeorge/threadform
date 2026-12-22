@@ -3,6 +3,99 @@
 This guide puts the FastAPI backend (Python, Gemini, Blender) on a public HTTPS server.
 Then the hosted website can call it, and sketch fusion works on the live site.
 
+The current prototype runs on **blitz.cloud Free** (no card, no end date). The next section describes that
+setup. Sections 1–14 below describe an alternative: your own VPS with systemd and Caddy.
+
+## Current deployment: blitz.cloud Free
+
+```text
+Visitor's browser
+   │  https://threadform-csyrcz.freebuff.site  (Freebuff-hosted Next.js site)
+   │  API calls: https://threadform-api.threadfor.prod.page/api/v1/...
+   ▼
+blitz.cloud Free app (Docker, HTTPS)  ──►  uvicorn 0.0.0.0:8080 (FastAPI, 1 worker)
+   │  persistent volume /data (SQLite, sketches, media, GLB files)
+   ├─► Gemini API (live text/vision; image model quota is 0, so procedural fallback is used)
+   └─► headless Blender 4.5.9 (builds the GLB with low-memory preview settings)
+```
+
+- Backend URL: `https://threadform-api.threadfor.prod.page`
+- Frontend URL: `https://threadform-csyrcz.freebuff.site` (preview: `https://threadform-csyrcz-preview.freebuff.site`)
+- Source: GitHub `aaronkennethgeorge/threadform`, branch `main`, folder `backend`, Dockerfile `Dockerfile`.
+- `backend/Dockerfile` uses `python:3.12-slim-bookworm`, installs headless Blender 4.5.9, exposes port 8080,
+  and declares the persistent volume `/data`. `backend/.dockerignore` keeps `.env`, `.venv` and local data out of
+  the image.
+
+### App settings
+
+| Setting | Value | Notes |
+| --- | --- | --- |
+| Memory | `512Mi` | Free plan reserved pool; gives a 1.5 GB memory ceiling and 1 CPU ceiling. Higher sizes do not fit the free plan. |
+| Volume | `/data` | Reserved 1 GB; the free plan includes 10 GB storage. Holds SQLite, sketches and generated GLBs. |
+| Port | `8080` | The Dockerfile starts uvicorn on `${PORT:-8080}`, one worker. |
+| Plan | Free | No payment card and no end date. 5 apps, 300 build minutes/month. |
+
+### Environment variables (set in the blitz.cloud app, not in the repo)
+
+```text
+ENVIRONMENT=development
+AI_MODE=auto
+PUBLIC_BASE_URL=https://threadform-api.threadfor.prod.page
+CORS_ORIGINS=https://threadform-csyrcz.freebuff.site,https://threadform-csyrcz-preview.freebuff.site
+LOCAL_DATA_DIR=/data
+BLENDER_BIN=/opt/blender/blender
+PREVIEW_RENDER_SAMPLES=8
+PREVIEW_RENDER_WIDTH=480
+PREVIEW_RENDER_HEIGHT=600
+GEMINI_API_KEY=<server-side secret; never commit it or put it in the frontend>
+```
+
+The preview render settings keep Blender under the 1.5 GB ceiling. Measured peak at the old defaults (24 samples,
+720×900) was 1256 MB; with 8 samples at 480×600 it was 969 MB. Local defaults in the code stay at 24 samples and
+720×900 for larger machines; `backend/blender/apply_artwork.py` reads the overrides.
+
+### Frontend build value
+
+The live site is built with:
+
+```text
+NEXT_PUBLIC_API_BASE_URL=https://threadform-api.threadfor.prod.page/api/v1
+```
+
+It must be present at build time and redeployed when it changes (see section 7). Do not commit a real server URL
+as the default; the repo default stays empty.
+
+### Verified on blitz.cloud (22 December 2026)
+
+- Public `/health` and `/api/v1/meta`: HTTP 200, `mode: live`, provider `gemini`, text model
+  `gemini-3.5-flash-lite`, SQLite + local media.
+- Public fusion test through the browser origin: 3 sketch uploads succeeded, Gemini analysis ran live, fusion job
+  completed in about 45 seconds, GLB downloaded (266,260 bytes, valid `glTF`), preview PNG 480×600.
+- Restart persistence test: after an app restart, `/health` returned 200, the same job was still `completed`, and
+  the same GLB URL returned 200 with 266,260 bytes.
+- The live site was rebuilt with the new backend URL; `/`, `/studio`, `/explore`, `/submit`, `/about` and
+  `/technology` returned 200, the client bundle contains the new API URL, and CORS preflight from the live site
+  origin returned 200. No old tunnel URL remains.
+
+### Free-plan limits to know
+
+- **Sleep:** an app sleeps after 30 minutes with no visitor. A browser visit wakes it; the first request waits
+  while it starts (blitz.cloud reports a median of about 25 seconds and some wakes over a minute). Programs,
+  API clients, webhooks and uptime-monitor pings do **not** wake it, and pings must not be used to keep it awake.
+  The frontend starts a hidden browser request to `/health` on the first API call and retries once if the API
+  answers 503 with `X-Blitz-Gate: asleep`. Waking from a full sleep was not tested end-to-end.
+- **7-day pause:** an app nobody visits for 7 days is paused until someone clicks start in the dashboard.
+- **No nightly backups on Free:** `/data` survives restarts in normal operation, but there are no automatic file
+  backups. Copy the SQLite file and `media/` from `/data` before risky changes.
+- **No custom domain on Free:** the app uses the provided `*.prod.page` address and free apps show a blitz.cloud
+  bar. A custom domain needs Pro unless bought through their Domains page.
+- **Image quota:** the test Gemini key has free-tier quota 0 for image models, so garments use procedural artwork
+  and are labelled `AI design · procedural artwork`. This is not a hosting problem.
+
+---
+
+## Alternative: your own server
+
 ```text
 Visitor's browser
    │  https://threadform-csyrcz.freebuff.site  (hosted Next.js site)

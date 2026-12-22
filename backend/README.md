@@ -91,11 +91,24 @@ Run `supabase/migrations/0001_init.sql` in the Supabase SQL editor. Tables: `pro
 published content and owners to read their own jobs; clients cannot write jobs, garments or usage. Storage buckets
 `sketches` and `garments` are created by the migration.
 
-## Hosting on a server
+## Hosting
 
-To run this backend on a public HTTPS server with Python and Blender (and enable sketch fusion on the hosted
-frontend), follow `../docs/backend-hosting.md` (or `docs/backend-hosting.md` in the repository root).
-Ready-made config files are in `deploy/`:
+The current free deployment runs on **blitz.cloud Free** (Docker + HTTPS, no card):
+`https://threadform-api.threadfor.prod.page`. It builds `backend/Dockerfile` from the GitHub repo and keeps
+SQLite, sketches and GLBs on the persistent `/data` volume.
+
+- `Dockerfile` — Python 3.12 slim + headless Blender 4.5.9, port 8080, `VOLUME /data`
+- `.dockerignore` — keeps `.env`, `.venv`, local data and tests out of the image
+- App env: `LOCAL_DATA_DIR=/data`, `BLENDER_BIN=/opt/blender/blender`,
+  `PREVIEW_RENDER_SAMPLES=8`, `PREVIEW_RENDER_WIDTH=480`, `PREVIEW_RENDER_HEIGHT=600`,
+  `PUBLIC_BASE_URL=https://threadform-api.threadfor.prod.page`, plus `GEMINI_API_KEY` stored only on blitz.cloud
+- To deploy: point a blitz.cloud app at GitHub `aaronkennethgeorge/threadform`, branch `main`, folder `backend`,
+  Dockerfile `Dockerfile`, memory `512Mi`, volume `/data`. Full steps and free-plan limits (sleep after 30 min,
+  no nightly backups, no custom domain) are in `../docs/backend-hosting.md`.
+
+To run this backend on your own public HTTPS server with Python and Blender instead, follow
+`../docs/backend-hosting.md` (or `docs/backend-hosting.md` in the repository root). Ready-made config files are
+in `deploy/`:
 
 - `deploy/threadform-api.env.example` — server environment template (copy to `/etc/threadform/threadform-api.env`)
 - `deploy/threadform-api.service` — systemd unit (uvicorn, 1 worker, localhost only)
