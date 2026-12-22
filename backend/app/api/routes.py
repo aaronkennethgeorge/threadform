@@ -560,6 +560,7 @@ async def add_collab_contribution(
         "contributions": contributions,
         "status": "collecting" if session.get("status") != "blending" else session.get("status"),
         "blendError": None,
+        "blendErrorCode": None,
         "updatedAt": timestamp,
     }
     if had_artwork:
@@ -590,6 +591,8 @@ async def remove_collab_contribution(
         {
             "contributions": remaining,
             "status": "collecting" if session.get("status") != "blending" else session.get("status"),
+            "blendError": None,
+            "blendErrorCode": None,
             "artworkStale": True if session.get("finalArtwork") else bool(session.get("artworkStale")),
             "updatedAt": timestamp,
         },
@@ -661,6 +664,7 @@ async def blend_collab_session(code: str, actor: Actor = Depends(get_actor)) -> 
             "statusBeforeBlend": previous_status,
             "blendStage": "reading",
             "blendError": None,
+            "blendErrorCode": None,
             "blendStartedAt": timestamp,
             "blendRequestedBy": actor.key,
             "updatedAt": timestamp,

@@ -291,6 +291,87 @@ async def test_generate_panel_without_image_raises_and_retries(make_settings):
     assert len(fake.models.calls) == 2
 
 
+async def test_collage_image_quota_429_is_not_retried(make_settings):
+    settings = make_settings(
+        ai_mode="live",
+        gemini_api_key="test-key-not-real",
+        gemini_max_retries=3,
+        gemini_fallback_text_model="fallback-model",
+        collage_image_provider="gemini",
+    )
+    from app.schemas import CollageDirection
+
+    direction = CollageDirection.model_construct(
+        title="Quota test",
+        art_direction="x",
+        palette=[],
+        composition="x",
+        motifs=[],
+        texture_notes=[],
+        harmony_notes=[],
+        layer_instructions=[],
+    )
+    quota_error = RuntimeError(
+        "429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate_content_free_tier_requests, limit: 0"
+    )
+    fake = FakeClient([quota_error, image_response(png_bytes(64, 80))])
+    engine = GeminiEngine(settings, client=fake)
+
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.generate_collage_artwork(png_bytes(64, 80), direction, "Tidal Garden", {})
+
+    assert len(fake.models.calls) == 1  # 429 is never retried
+    assert excinfo.value.code == "image_quota_exhausted"
+    assert "quota" in excinfo.value.message.lower()
+    assert "No retry was sent" in excinfo.value.message
+    assert "placeholder" in excinfo.value.message.lower()
+
+
+async def test_text_quota_429_is_not_retried_and_skips_fallback_model(make_settings):
+    settings = make_settings(
+        ai_mode="live",
+        gemini_api_key="test-key-not-real",
+        gemini_max_retries=3,
+        gemini_fallback_text_model="fallback-model",
+    )
+    quota_error = RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded, limit: 0")
+    fake = FakeClient([quota_error, text_response(_analysis(_sketch(1)).model_dump())])
+    engine = GeminiEngine(settings, client=fake)
+
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.analyse_sketch(_sketch(1))
+
+    assert len(fake.models.calls) == 1  # no retry and no fallback model call
+    assert excinfo.value.code == "gemini_quota_exhausted"
+
+
+async def test_generate_panel_quota_429_is_not_retried(make_settings):
+    settings = live_settings(make_settings)
+    settings.gemini_max_retries = 3
+    inputs = [_sketch(1)]
+    from app.schemas import FusionDesign
+
+    from app.services.pipeline import _sanitise_design, build_blueprint
+
+    analyses = [_analysis(s) for s in inputs]
+    design = _design_dict()
+    design["contribution_map"] = [{"sketch_id": inputs[0].id, "contribution": "x"}]
+    blueprint = build_blueprint(
+        _sanitise_design(FusionDesign.model_validate(design), inputs, analyses),
+        inputs,
+        mode="live",
+        provider="gemini",
+        model=settings.gemini_text_model,
+    )
+    placement = blueprint.artwork_placement[0]
+    fake = FakeClient([RuntimeError("429 RESOURCE_EXHAUSTED quota limit: 0"), image_response(png_bytes(64, 64))])
+    engine = GeminiEngine(settings, client=fake)
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.generate_panel(blueprint, placement, inputs)
+    assert len(fake.models.calls) == 1
+    assert excinfo.value.code == "image_quota_exhausted"
+
+
 async def test_generate_panel_rejects_corrupt_image_bytes(make_settings):
     settings = make_settings(
         ai_mode="live", gemini_api_key="test-key-not-real", gemini_max_retries=0

@@ -205,6 +205,7 @@ def session_public(session: dict[str, Any], actor: Actor | None = None) -> dict[
         "blendSettings": settings,
         "blendStage": session.get("blendStage"),
         "blendError": session.get("blendError"),
+        "blendErrorCode": session.get("blendErrorCode"),
         "blendVersion": int(session.get("blendVersion") or 0),
         "artworkStale": bool(session.get("artworkStale")),
         "blendedContributionIds": session.get("blendedContributionIds") or [],
@@ -360,15 +361,36 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
 
         await ctx.repo.update_session(
             code,
-            {"blendStage": "combining", "blendError": None, "updatedAt": now_iso()},
+            {
+                "blendStage": "combining",
+                "blendError": None,
+                "blendErrorCode": None,
+                "updatedAt": now_iso(),
+            },
         )
         combined_png = flatten_shared_canvas(layers, controls, seed=seed)
         combined_path = f"sketches/collages/{code}/combined-v{version}-{token}.png"
         combined_url = await ctx.storage.put_bytes(combined_path, combined_png, "image/png")
+        combined_created_at = now_iso()
+        combined_payload = {
+            "url": combined_url,
+            "imagePath": combined_path,
+            "width": COMBINED_WIDTH,
+            "height": COMBINED_HEIGHT,
+            "createdAt": combined_created_at,
+            "version": version,
+        }
 
+        # Save the complete combined canvas BEFORE any AI call. If analysis or
+        # image generation fails, the session keeps this exact raw canvas so the
+        # group loses nothing and can retry later.
         await ctx.repo.update_session(
             code,
-            {"blendStage": "harmonising", "updatedAt": now_iso()},
+            {
+                "blendStage": "harmonising",
+                "combinedCanvas": combined_payload,
+                "updatedAt": now_iso(),
+            },
         )
         complete_input = CollageInput(
             id="complete-canvas",
@@ -385,10 +407,20 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
         analysis_usage.operation = "harmonise_collage"
         await _record_usage(ctx, analysis_usage)
         direction = _sanitise_direction(direction, [complete_input])
+        collage_model = getattr(ctx.engine, "collage_image_model", ctx.engine.image_model)
+        harmonisation_payload = direction.model_dump()
+        harmonisation_payload["analysisModel"] = ctx.engine.text_model
+        harmonisation_payload["artworkModel"] = collage_model
 
+        # Save the Gemini art direction too. A later image-quota retry can keep
+        # showing the saved canvas and analysis while waiting for quota.
         await ctx.repo.update_session(
             code,
-            {"blendStage": "generating", "updatedAt": now_iso()},
+            {
+                "blendStage": "generating",
+                "harmonisation": harmonisation_payload,
+                "updatedAt": now_iso(),
+            },
         )
         artwork = await ctx.engine.generate_collage_artwork(
             combined_png, direction, theme, controls
@@ -405,9 +437,10 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
         final_url = await ctx.storage.put_bytes(final_path, final_bytes, "image/png")
 
         finished_at = now_iso()
-        harmonisation_payload = direction.model_dump()
-        harmonisation_payload["analysisModel"] = ctx.engine.text_model
-        harmonisation_payload["artworkModel"] = ctx.engine.image_model
+        artwork_model = artwork.usage.model or collage_model
+        artwork_provider = artwork.usage.provider or "gemini"
+        harmonisation_mode = "gemini" if artwork_provider == "gemini" else f"gemini+{artwork_provider}"
+        harmonisation_payload["artworkModel"] = artwork_model
         final_artwork = {
             "url": final_url,
             "imagePath": final_path,
@@ -417,9 +450,9 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
             "fileSize": len(final_bytes),
             "createdAt": finished_at,
             "version": version,
-            "harmonisationMode": "gemini",
+            "harmonisationMode": harmonisation_mode,
             "engineMode": ctx.engine.mode,
-            "model": ctx.engine.image_model,
+            "model": artwork_model,
             "title": direction.title,
             "artDirection": direction.art_direction,
             "harmonisationError": None,
@@ -431,7 +464,7 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
             "width": final_width,
             "height": final_height,
             "createdAt": finished_at,
-            "harmonisationMode": "gemini",
+            "harmonisationMode": harmonisation_mode,
         }
         history = [entry for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
         history.append(catalogue_entry)
@@ -445,16 +478,10 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
                 "finalArtwork": final_artwork,
                 "harmonisation": harmonisation_payload,
                 "artworkHistory": history,
-                "combinedCanvas": {
-                    "url": combined_url,
-                    "imagePath": combined_path,
-                    "width": COMBINED_WIDTH,
-                    "height": COMBINED_HEIGHT,
-                    "createdAt": finished_at,
-                    "version": version,
-                },
+                "combinedCanvas": combined_payload,
                 "blendStage": None,
                 "blendError": None,
+                "blendErrorCode": None,
                 "blendVersion": version,
                 "blendedAt": finished_at,
                 "artworkStale": False,
@@ -467,15 +494,19 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
         logger.exception("Collaborative collage blend failed for session %s", code)
         message = exc.message if isinstance(exc, ProviderError) else str(exc)
         safe = " ".join(message.split())[:700] or "The blend could not be completed."
+        error_code = exc.code if isinstance(exc, ProviderError) else "blend_failed"
         try:
             current = await ctx.repo.get_session_by_code(code)
             if current is not None:
+                # Do NOT touch contributions, combinedCanvas or harmonisation here.
+                # Those are the group's work and must survive a failed AI call.
                 await ctx.repo.update_session(
                     code,
                     {
                         "status": previous_status,
                         "blendStage": None,
                         "blendError": safe,
+                        "blendErrorCode": error_code,
                         "updatedAt": now_iso(),
                     },
                 )

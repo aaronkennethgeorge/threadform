@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     gemini_image_model: str = "gemini-3.1-flash-image"
     gemini_max_retries: int = 3
     gemini_timeout_seconds: int = 120
+    # Image provider for the final collaborative 2D textile artwork only.
+    # Gemini still does all text/vision analysis. auto: use Cloudflare Workers
+    # AI when its free credentials are set, else Gemini. Gemini image models
+    # have no free tier, so Cloudflare is the free image alternative.
+    collage_image_provider: Literal["auto", "gemini", "cloudflare"] = "auto"
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: str | None = None
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
+    cloudflare_timeout_seconds: int = 120
     # Low thinking keeps structured design calls fast. Use "minimal" for speed
     # or "medium"/"high" for more reasoning time.
     gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
@@ -123,6 +132,19 @@ class Settings(BaseSettings):
     @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key)
+
+    @property
+    def cloudflare_configured(self) -> bool:
+        return bool((self.cloudflare_account_id or "").strip() and (self.cloudflare_api_token or "").strip())
+
+    @property
+    def collage_image_backend(self) -> Literal["gemini", "cloudflare"]:
+        """Which provider makes the final collaborative textile artwork."""
+        if self.collage_image_provider == "cloudflare":
+            return "cloudflare"
+        if self.collage_image_provider == "gemini":
+            return "gemini"
+        return "cloudflare" if self.cloudflare_configured else "gemini"
 
     @property
     def live_ai(self) -> bool:

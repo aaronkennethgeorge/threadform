@@ -36,6 +36,12 @@ from app.engines.prompts import (
     build_design_prompt,
     build_panel_prompt,
 )
+from app.engines.cloudflare import generate_cloudflare_collage_artwork
+from app.engines.quota import (
+    GEMINI_IMAGE_QUOTA_MESSAGE,
+    GEMINI_TEXT_QUOTA_MESSAGE,
+    is_quota_or_rate_limit,
+)
 from app.errors import ProviderError
 from app.schemas import ArtworkPlacement, CollageDirection, FusionDesign, GarmentBlueprint, SketchAnalysis
 
@@ -100,15 +106,16 @@ def _usage_from_response(response: Any) -> tuple[int | None, int | None]:
 
 
 def _is_transient_error(exc: Exception) -> bool:
-    """True for rate limits, overload and timeouts that are worth retrying."""
+    """True for overload and timeouts that are worth retrying.
+
+    429 and quota errors are handled separately: they are never retried.
+    """
     text = str(exc).lower()
     markers = (
         "unavailable",
         "503",
         "deadline",
         "504",
-        "429",
-        "resource_exhausted",
         "500",
         "502",
         "timed out",
@@ -142,6 +149,11 @@ class GeminiEngine:
         self._client = client
         self.text_model = settings.gemini_text_model
         self.image_model = settings.gemini_image_model
+        self.collage_image_model = (
+            settings.cloudflare_image_model
+            if settings.collage_image_backend == "cloudflare"
+            else self.image_model
+        )
 
     # ----------------------------------------------------------- internals
     def _client_or_raise(self) -> Any:
@@ -206,6 +218,7 @@ class GeminiEngine:
 
         last_error: Exception | None = None
         last_kind = "request"
+        quota_exhausted = False
         for model_name, attempts in model_plan:
             for attempt in range(attempts):
                 if attempt:
@@ -218,7 +231,6 @@ class GeminiEngine:
                     raise  # missing credentials are not retryable
                 except Exception as exc:  # noqa: BLE001 - classify network and API failures
                     last_error, last_kind = exc, "request"
-                    retryable = _is_transient_error(exc)
                     logger.warning(
                         "Gemini %s request on %s failed on attempt %s/%s: %s",
                         operation,
@@ -227,7 +239,10 @@ class GeminiEngine:
                         attempts,
                         str(exc)[:300],
                     )
-                    if not retryable:
+                    if is_quota_or_rate_limit(exc):
+                        quota_exhausted = True
+                        break  # 429/quota: never retry, and skip the fallback model
+                    if not _is_transient_error(exc):
                         break
                     continue
                 try:
@@ -256,6 +271,10 @@ class GeminiEngine:
                     estimated_cost_usd=self._text_cost(input_tokens, output_tokens),
                 )
                 return parsed, usage
+            if quota_exhausted:
+                break
+        if quota_exhausted:
+            raise ProviderError(GEMINI_TEXT_QUOTA_MESSAGE, code="gemini_quota_exhausted")
         if last_kind == "invalid":
             raise ProviderError(
                 f"The AI provider returned an invalid '{operation}' response: {str(last_error)[:240]}",
@@ -344,14 +363,30 @@ class GeminiEngine:
         from google.genai import types
 
         prompt = build_collage_artwork_prompt(direction.model_dump(), theme, controls)
+        instruction = (
+            f"{COLLAGE_ARTWORK_SYSTEM_INSTRUCTION}\n\n{prompt}\n"
+            "The attached image is the COMPLETE combined canvas made by the participants. "
+            "Use it as the source of their ideas and marks, then create the finished artwork."
+        )
+
+        # Free alternative for the final image: Cloudflare Workers AI image edit.
+        # Gemini still did the analysis above; the complete canvas is the input image.
+        if self._settings.collage_image_backend == "cloudflare":
+            artwork = await generate_cloudflare_collage_artwork(
+                self._settings,
+                prompt=(
+                    f"{instruction}\n"
+                    "Image 1 is the complete combined canvas. Transform it into one finished, "
+                    "portrait 4:5 2D abstract textile artwork. Do not draw clothing or a person."
+                ),
+                combined_canvas=combined_canvas,
+            )
+            artwork.usage.operation = "generate_collage_artwork"
+            logger.info("Collaborative artwork generated with Cloudflare %s", artwork.usage.model)
+            return artwork
+
         contents: list[Any] = [
-            types.Part.from_text(
-                text=(
-                    f"{COLLAGE_ARTWORK_SYSTEM_INSTRUCTION}\n\n{prompt}\n"
-                    "The attached image is the COMPLETE combined canvas made by the participants. "
-                    "Use it as the source of their ideas and marks, then create the finished artwork."
-                )
-            ),
+            types.Part.from_text(text=instruction),
             types.Part.from_bytes(data=combined_canvas, mime_type="image/png"),
         ]
         config = types.GenerateContentConfig(
@@ -360,6 +395,7 @@ class GeminiEngine:
         )
         last_error = "no image was returned"
         last_code = "collage_generation_failed"
+        quota_exhausted = False
         for attempt in range(self._settings.gemini_max_retries + 1):
             if attempt:
                 await asyncio.sleep(min(2 * attempt, 8))
@@ -377,8 +413,12 @@ class GeminiEngine:
                     self._settings.gemini_max_retries + 1,
                     last_error,
                 )
+                if is_quota_or_rate_limit(exc):
+                    # 429/quota: stop at once. No second request.
+                    quota_exhausted = True
+                    break
                 error_text = last_error.lower()
-                if any(marker in error_text for marker in ("429", "resource_exhausted", "quota", "limit: 0", "billing", "401", "403", "api key", "permission")):
+                if any(marker in error_text for marker in ("401", "403", "api key", "permission")):
                     last_code = "gemini_api_error"
                     break
                 if not _is_transient_error(exc):
@@ -415,6 +455,8 @@ class GeminiEngine:
                     last_error,
                 )
                 continue
+        if quota_exhausted:
+            raise ProviderError(GEMINI_IMAGE_QUOTA_MESSAGE, code="image_quota_exhausted")
         raise ProviderError(
             f"Gemini could not create the textile artwork: {last_error}",
             code=last_code,
@@ -446,6 +488,7 @@ class GeminiEngine:
             image_config=types.ImageConfig(aspect_ratio=aspect),
         )
         last_error: str = "no image was returned"
+        quota_exhausted = False
         for attempt in range(self._settings.gemini_max_retries + 1):
             if attempt:
                 await asyncio.sleep(min(2 * attempt, 8))
@@ -464,9 +507,12 @@ class GeminiEngine:
                     self._settings.gemini_max_retries + 1,
                     last_error,
                 )
+                if is_quota_or_rate_limit(exc):
+                    quota_exhausted = True
+                    break  # 429/quota: never retry
                 error_text = str(exc).lower()
                 if not _is_transient_error(exc) or "limit: 0" in error_text or "billing" in error_text:
-                    break  # quota 0 and bad requests will not improve with retries
+                    break  # bad requests will not improve with retries
                 continue
             try:
                 images = _extract_images(response)
@@ -503,6 +549,8 @@ class GeminiEngine:
                 extra={"panel": placement.panel},
             )
             return PanelArtwork(data=data, mime_type=mime, usage=usage)
+        if quota_exhausted:
+            raise ProviderError(GEMINI_IMAGE_QUOTA_MESSAGE, code="image_quota_exhausted")
         raise ProviderError(
             f"The image model could not generate the {placement.panel} artwork: {last_error}",
             code="artwork_generation_failed",
