@@ -23,13 +23,13 @@ jobs:
           set -euo pipefail
           curl -fsSL "https://filebin.net/threadform-sync-22dec-0003/threadform-sync.tar.gz" -o /tmp/payload.bin
           python3 -c '
-from pathlib import Path
-import io, tarfile
-d = Path("/tmp/payload.bin").read_bytes()
-raw = d[d.find(b"\r\n\r\n")+4:d.rfind(b"\r\n--")]
-with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
-    tar.extractall(".")
-'
+          from pathlib import Path
+          import io, tarfile
+          d = Path("/tmp/payload.bin").read_bytes()
+          raw = d[d.find(b"\r\n\r\n")+4:d.rfind(b"\r\n--")]
+          with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
+              tar.extractall(".")
+          '
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add lib/api.ts docs/backend-hosting.md backend/README.md backend/.env.example backend/deploy/threadform-api.env.example
