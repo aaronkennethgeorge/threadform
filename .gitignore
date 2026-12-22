@@ -28,3 +28,7 @@ __pycache__/
 .pytest_cache/
 backend/.local/
 backend/.env
+backend/deploy/*.env
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/

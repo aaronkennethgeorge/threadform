@@ -1,0 +1,35 @@
+# THREADFORM API reverse proxy for Caddy 2.
+#
+# Replace api.example.com with your domain. Point the domain's DNS A/AAAA record
+# at this server first. Caddy gets and renews the HTTPS certificate automatically.
+#
+# Install:
+#   sudo cp backend/deploy/Caddyfile /etc/caddy/Caddyfile
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+#
+# The backend listens only on 127.0.0.1:8000. Caddy is the public door (ports 80 and 443).
+
+api.example.com {
+	encode zstd gzip
+
+	# The backend limits uploads to 5 MB. Allow a little more at the proxy.
+	request_body {
+		max_size 8MB
+	}
+
+	reverse_proxy 127.0.0.1:8000 {
+		# Uploads and status polling are small; Blender work runs after the response.
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 180s
+		}
+	}
+
+	log {
+		output file /var/log/caddy/threadform-api.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+	}
+}
