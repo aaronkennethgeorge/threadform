@@ -100,6 +100,33 @@ async def test_cloudflare_returns_real_image_from_multipart_request(make_setting
     assert artwork.usage.estimated_cost_usd == 0.0
 
 
+async def test_cloudflare_success_body_is_never_treated_as_quota(make_settings):
+    settings = cloudflare_settings(make_settings)
+    image_bytes = png_bytes(64, 80)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "result": {"image": base64.b64encode(image_bytes).decode("ascii")},
+                "messages": [{"message": "429 quota neurons should not matter on success"}],
+                "errors": [],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        artwork = await generate_cloudflare_collage_artwork(
+            settings, prompt="test prompt", combined_canvas=png_bytes(32, 40), client=client
+        )
+
+    assert len(calls) == 1
+    assert artwork.data == image_bytes
+    assert artwork.usage.provider == "cloudflare"
+
+
 async def test_gemini_engine_uses_cloudflare_only_for_collage_image(make_settings, monkeypatch):
     settings = cloudflare_settings(make_settings)
     assert settings.collage_image_provider == "cloudflare"

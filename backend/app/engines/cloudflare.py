@@ -163,16 +163,23 @@ async def generate_cloudflare_collage_artwork(
     except (json.JSONDecodeError, ValueError):
         payload = {}
 
-    if response.status_code == 429 or is_quota_or_rate_limit(raw, response.status_code):
+    # Only inspect provider error text, never the successful base64 image body.
+    # Base64 image data can accidentally contain strings like "429" or "quota".
+    provider_error_detail = _cloudflare_error_detail(payload, raw) if (
+        response.status_code >= 400 or (isinstance(payload, dict) and payload.get("success") is False)
+    ) else ""
+    if response.status_code == 429 or (
+        response.status_code >= 400 and is_quota_or_rate_limit(provider_error_detail, response.status_code)
+    ):
         logger.warning(
             "Cloudflare Workers AI collage artwork quota/rate limit reached: status=%s body=%s",
             response.status_code,
-            extract_error_detail(raw, "429")[:300],
+            provider_error_detail[:300],
         )
         raise ProviderError(CLOUDFLARE_IMAGE_QUOTA_MESSAGE, code="image_quota_exhausted")
 
     if response.status_code >= 400 or (isinstance(payload, dict) and payload.get("success") is False):
-        detail = _cloudflare_error_detail(payload, raw)
+        detail = provider_error_detail or "Cloudflare Workers AI returned an error"
         logger.warning(
             "Cloudflare Workers AI collage artwork request failed: status=%s detail=%s",
             response.status_code,
