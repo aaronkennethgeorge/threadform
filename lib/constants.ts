@@ -33,5 +33,5 @@ export const SITE = {
   name: "THREADFORM",
   tagline: "Where imagination becomes wearable.",
   description:
-    "THREADFORM is an experimental AI fashion technology platform. It studies how human sketches can become collaborative garment concepts and interactive 3D pieces.",
+    "THREADFORM is an experimental AI fashion technology platform. It studies how human sketches can become collaborative garment concepts and Blender previews for projection mapping.",
 } as const;

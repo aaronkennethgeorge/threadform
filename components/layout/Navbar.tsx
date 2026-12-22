@@ -10,7 +10,7 @@ import { isBackendConfigured } from "@/lib/api";
 
 const NAV_LINKS = [
   { href: "/explore", label: "Explore" },
-  { href: "/studio", label: "3D Studio" },
+  { href: "/studio", label: "Sketch Studio" },
   { href: "/technology", label: "Technology" },
   { href: "/about", label: "About" },
 ] as const;
@@ -77,8 +77,8 @@ export function Navbar() {
           </nav>
 
           <div className="hidden md:block">
-            <ButtonLink href="/submit" variant="secondary" size="sm">
-              Submit a sketch
+            <ButtonLink href="/studio" variant="secondary" size="sm">
+              Start sketching
             </ButtonLink>
           </div>
 
@@ -136,8 +136,8 @@ export function Navbar() {
           </nav>
 
           <div className="mt-auto pt-12">
-            <ButtonLink href="/submit" variant="primary" size="lg" className="w-full" iconAfter={<ArrowUpRight size={14} />}>
-              Submit a sketch
+            <ButtonLink href="/studio" variant="primary" size="lg" className="w-full" iconAfter={<ArrowUpRight size={14} />}>
+              Start sketching
             </ButtonLink>
             <p className="mt-6 text-sm leading-relaxed text-bone-dim">
               {isBackendConfigured

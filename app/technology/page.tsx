@@ -9,10 +9,10 @@ import { PIPELINE_STAGES } from "@/lib/mock-data";
 export const metadata: Metadata = {
   title: "Technology",
   description:
-    "The THREADFORM pipeline: sketch uploads, AI vision analysis, design reasoning, texture generation, 3D garment processing and interactive visualisation.",
+    "The THREADFORM pipeline: sketch creation and uploads, AI vision analysis, design reasoning, texture generation, Blender processing and design management.",
 };
 
-const PROTOTYPE_READY_STAGES = new Set(["upload", "viewer"]);
+const PROTOTYPE_READY_STAGES = new Set(["upload", "designs"]);
 
 export default function TechnologyPage() {
   const backendConnected = isBackendConfigured;
@@ -23,13 +23,13 @@ export default function TechnologyPage() {
         eyebrow="Technology — the pipeline"
         title={
           <>
-            From pencil line to <span className="italic text-bone-dim">interactive garment.</span>
+            From pencil line to <span className="italic text-bone-dim">finished garment preview.</span>
           </>
         }
         lead={
           backendConnected
-            ? "Six stages turn a hand-drawn sketch into something you can rotate in a browser. All six are implemented: the interface runs in Next.js, and the AI, 3D and storage stages run in the FastAPI backend. Mock mode is always labelled."
-            : "Six stages turn a hand-drawn sketch into something you can rotate in a browser. Two of them run in this frontend-only build. All six are implemented in the backend service and switch on when NEXT_PUBLIC_API_BASE_URL is set."
+            ? "Six stages turn a drawn or uploaded sketch into an analysed garment design with a Blender preview. All six are implemented: the interface runs in Next.js, and the AI, Blender and storage stages run in the FastAPI backend. Mock mode is always labelled."
+            : "Six stages turn a drawn or uploaded sketch into an analysed garment design with a Blender preview. Two of them run in this frontend-only build: sketch creation/upload and the design library. All six are implemented in the backend service and switch on when NEXT_PUBLIC_API_BASE_URL is set."
         }
       />
 
@@ -74,7 +74,7 @@ export default function TechnologyPage() {
           <p className="mt-6 text-xs leading-relaxed text-bone-faint">
             {backendConnected
               ? "Stages 02–05 run in the FastAPI service in backend/ (Google Gemini, Google Gemini image generation, Blender, Supabase). Without GEMINI_API_KEY the service runs in mock mode: the workflow is real, the AI readings and artwork are local, and every result is labelled mock."
-              : "Stage 01 (upload and preview) and stage 06 (interactive viewer) work in this frontend-only build. Stages 02–05 are implemented in backend/ and switch on when NEXT_PUBLIC_API_BASE_URL points at it; no AI service is called from this page."}
+              : "Stage 01 (sketch studio drawing and upload preview) and stage 06 (design library) work in this frontend-only build. Stages 02–05 are implemented in backend/ and switch on when NEXT_PUBLIC_API_BASE_URL points at it; no AI service is called from this page."}
           </p>
         </div>
       </section>
@@ -248,7 +248,7 @@ export default function TechnologyPage() {
       <section aria-label="Next steps" className="border-t border-line">
         <div className="mx-auto flex max-w-[1600px] flex-col gap-5 px-5 py-16 sm:flex-row sm:items-center md:px-10 md:py-20">
           <ButtonLink href="/studio" variant="primary" size="lg" iconAfter={<ArrowUpRight size={15} />}>
-            See stage 06 in the studio
+            See the design library in the studio
           </ButtonLink>
           <ButtonLink href="/about" variant="secondary" size="lg" iconAfter={<ArrowUpRight size={15} />}>
             Read about the project

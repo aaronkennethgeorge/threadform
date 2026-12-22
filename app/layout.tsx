@@ -37,7 +37,7 @@ export const metadata: Metadata = {
     "AI fashion",
     "fashion technology",
     "sketch to garment",
-    "3D garment",
+    "garment preview",
     "collaborative design",
     "generative design",
   ],

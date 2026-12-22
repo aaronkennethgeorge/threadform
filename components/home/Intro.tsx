@@ -4,7 +4,7 @@ import { ButtonLink } from "@/components/ui/Button";
 const FACTS = [
   { value: "12", label: "sample sketches in the gallery" },
   { value: "03", label: "garment concepts with sketch references" },
-  { value: "01", label: "sample GLB asset in the 3D studio" },
+  { value: "01", label: "sketch studio for front and back drawings" },
   { value: "00", label: "AI services connected in this prototype" },
 ] as const;
 

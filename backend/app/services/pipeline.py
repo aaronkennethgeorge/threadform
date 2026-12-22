@@ -630,7 +630,7 @@ async def stage_upload(ctx: AppContext, job_id: str) -> dict[str, Any]:
         garmentId=garment_id,
         completedAt=now_iso(),
         error=None,
-        message=f"'{blueprint.garment_name}' is ready in the 3D studio.",
+        message=f"'{blueprint.garment_name}' is ready in the design library.",
     )
     return {"garmentId": garment_id}
 

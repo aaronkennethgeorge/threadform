@@ -23,17 +23,17 @@ export function FinalCta() {
             </h2>
             <p className="mt-8 max-w-xl text-base leading-relaxed text-bone-dim md:text-lg">
               {backendConnected
-                ? "The experiment starts with a pencil. Upload a sketch, fuse it with others in the 3D studio, and watch the backend read, design, paint and build a garment preview. Mock mode is always labelled."
-                : "The experiment starts with a pencil. In this frontend-only build the upload screen checks your file, shows it back to you, and stops there. Nothing leaves your browser."}
+                ? "The experiment starts with a pencil. Draw a front and back sketch in the studio, submit it, and watch Gemini read and design it while Blender builds the preview. You can also fuse gallery sketches. Mock mode is always labelled."
+                : "The experiment starts with a pencil. In this frontend-only build the studio lets you draw and download your sketch, and the upload screen checks your file. Nothing leaves your browser."}
             </p>
           </div>
 
           <div className="flex flex-col gap-3 md:col-span-4 md:items-stretch">
-            <ButtonLink href="/submit" variant="primary" size="lg" iconAfter={<Upload size={15} />}>
-              Submit a sketch
+            <ButtonLink href="/studio" variant="primary" size="lg" iconAfter={<ArrowUpRight size={15} />}>
+              Open the sketch studio
             </ButtonLink>
-            <ButtonLink href="/studio" variant="secondary" size="lg" iconAfter={<ArrowUpRight size={15} />}>
-              Open the 3D studio
+            <ButtonLink href="/submit" variant="secondary" size="lg" iconAfter={<Upload size={15} />}>
+              Upload an existing sketch
             </ButtonLink>
             <p className="mt-2 text-xs leading-relaxed text-bone-faint">
               {backendConnected

@@ -18,7 +18,7 @@ export const INTEGRATION_POINTS: IntegrationPoint[] = [
     method: "GET",
     path: "/meta",
     purpose: "Read backend mode (live AI or mock), provider, limits and enabled services. Returns null when no backend answers.",
-    usedBy: "Home, Studio fusion panel",
+    usedBy: "Home, Sketch Studio fusion panel",
   },
   {
     fn: "getSketches",
@@ -38,8 +38,15 @@ export const INTEGRATION_POINTS: IntegrationPoint[] = [
     fn: "uploadSketch",
     method: "POST",
     path: "/sketches",
-    purpose: "Send the image (multipart), store it, create the sketch and queue a vision job.",
+    purpose: "Send an existing sketch image (multipart), store it, create the sketch and queue a vision job.",
     usedBy: "Submit",
+  },
+  {
+    fn: "submitStudioSketch",
+    method: "POST",
+    path: "/studio/sketches",
+    purpose: "Send front and/or back sketches (multipart), store them and start the vision, design and Blender pipeline.",
+    usedBy: "Sketch Studio",
   },
   {
     fn: "getGarments",
@@ -67,7 +74,7 @@ export const INTEGRATION_POINTS: IntegrationPoint[] = [
     method: "GET",
     path: "/jobs/:id",
     purpose: "Poll a generation job for stage, progress, blueprint, analyses, error and result.",
-    usedBy: "Studio fusion panel",
+    usedBy: "Sketch Studio fusion panel",
   },
   {
     fn: "toggleSketchVote",

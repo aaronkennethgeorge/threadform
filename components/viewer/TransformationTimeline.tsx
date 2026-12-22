@@ -12,7 +12,7 @@ const CONNECTED_BODY: Record<string, string> = {
   composition:
     "A reasoning step combines the readings into one blueprint with palette, fabrics, placement and contributor credits.",
   final:
-    "Generated garments use a Blender-built template preview (tshirt, hoodie, jacket) with generated artwork. Sample concepts still use the sample GLB. Not manufacturing-ready.",
+    "Generated garments use a Blender-built template preview (tshirt, hoodie, jacket) with generated artwork. The GLB is kept for projection mapping. Sample concepts use a hand-made visual. Not manufacturing-ready.",
 };
 
 interface TransformationTimelineProps {
@@ -22,8 +22,8 @@ interface TransformationTimelineProps {
 }
 
 /**
- * Explains the sketch → concept → 3D pipeline. Static editorial content:
- * live job progress is shown in the fusion studio panel below the viewer.
+ * Explains the sketch → concept → Blender pipeline. Static editorial content:
+ * live job progress is shown in the sketch studio and fusion panel.
  */
 export function TransformationTimeline({ steps, connected = false }: TransformationTimelineProps) {
   const [openId, setOpenId] = useState<string>(steps[0]?.id ?? "");
@@ -75,7 +75,7 @@ export function TransformationTimeline({ steps, connected = false }: Transformat
       <p className="border-t border-line px-6 py-4 text-xs leading-relaxed text-bone-faint md:px-7">
         {connected ? (
           <>
-            Live progress for each fusion job is shown in the fusion studio below, polled from{" "}
+            Live progress for each job is shown in the sketch studio above and the fusion panel below, polled from{" "}
             <code className="font-mono text-[11px] text-bone-dim">getGenerationStatus()</code>.
           </>
         ) : (

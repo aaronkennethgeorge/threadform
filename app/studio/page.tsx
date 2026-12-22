@@ -3,9 +3,9 @@ import { StudioClient } from "@/components/viewer/StudioClient";
 import { getGarments, getSketches } from "@/lib/api";
 
 export const metadata: Metadata = {
-  title: "3D Fashion Studio",
+  title: "Fashion Sketch Studio",
   description:
-    "Explore THREADFORM garment concepts in an interactive 3D viewer with orbit, zoom, angle presets, materials and colour options.",
+    "Draw front and back garment sketches, submit them to the THREADFORM Gemini vision and Blender pipeline, and manage the resulting AI garment designs.",
 };
 
 interface StudioPageProps {

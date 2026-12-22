@@ -8,7 +8,7 @@ const COLUMNS = [
     title: "Explore",
     links: [
       { href: "/explore", label: "Sketch gallery" },
-      { href: "/studio", label: "3D fashion studio" },
+      { href: "/studio", label: "Fashion sketch studio" },
       { href: "/submit", label: "Submit a sketch" },
     ],
   },
@@ -33,7 +33,7 @@ export function Footer() {
             <p className="display mt-5 max-w-sm text-3xl text-bone md:text-4xl">{SITE.tagline}</p>
             <p className="mt-6 max-w-sm text-sm leading-relaxed text-bone-dim">
               An experimental platform for collaborative AI fashion. Human sketches go in. Shared garment concepts
-              and interactive 3D pieces come out.
+              and Blender previews come out.
             </p>
           </div>
 
@@ -77,7 +77,7 @@ export function Footer() {
               </li>
               <li className="flex items-center gap-3">
                 <span aria-hidden="true" className={`h-1.5 w-1.5 ${backendConnected ? "bg-citron" : "bg-bone/25"}`} />
-                3D — sample GLB + Blender templates
+                Blender — template previews + GLB for projection mapping
               </li>
             </ul>
           </div>

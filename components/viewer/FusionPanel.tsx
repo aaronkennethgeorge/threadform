@@ -21,7 +21,7 @@ const STAGES: { id: string; label: string; detail: string }[] = [
   { id: "generating_artwork", label: "Generating artwork", detail: "Flat textures for front, back, sleeves and trim." },
   { id: "processing_3d", label: "Processing 3D", detail: "Blender applies artwork to the UV-mapped template." },
   { id: "uploading", label: "Uploading", detail: "Model, preview, artwork and garment record are saved." },
-  { id: "completed", label: "Completed", detail: "Ready to open in the 3D studio." },
+  { id: "completed", label: "Completed", detail: "Ready in the design library." },
 ];
 const STAGE_ORDER = STAGES.map((stage) => stage.id);
 const POLL_MS = 1500;
@@ -192,8 +192,8 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
           </h2>
           <p className="mt-4 max-w-2xl text-sm leading-relaxed text-bone-dim">
             Choose {minCount} to {maxCount} sketches. The backend reads each drawing, designs one garment, paints its
-            panel artwork, applies it to a UV-mapped 3D template in Blender and opens the result here. Each sketch keeps
-            its contributor credit.
+            panel artwork, applies it to a UV-mapped template in Blender and adds the result to the design library. Each
+            sketch keeps its contributor credit.
           </p>
         </div>
         <div className="lg:col-span-4 lg:justify-self-end">
@@ -475,14 +475,15 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
                   variant="primary"
                   size="md"
                   onClick={() => {
-                    window.location.assign(`/studio?garment=${encodeURIComponent(job.garmentId ?? "")}`);
+                    window.location.assign(`/studio?garment=${encodeURIComponent(job.garmentId ?? "")}#designs`);
                   }}
                   iconAfter={<ArrowUpRight size={14} aria-hidden="true" />}
                 >
-                  Open in the 3D studio
+                  Open in the design library
                 </Button>
                 <p className="max-w-md text-xs leading-relaxed text-bone-faint">
-                  The 3D view is a template-based visual preview built in Blender, not a manufacturing-ready garment.
+                  The Blender preview is a template-based visual, not a manufacturing-ready garment. Its GLB is kept for
+                  projection mapping.
                 </p>
               </div>
             </div>

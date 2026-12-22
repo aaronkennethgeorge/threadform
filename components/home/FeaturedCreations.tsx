@@ -24,8 +24,8 @@ export async function FeaturedCreations() {
           </div>
           <div className="md:col-span-4 md:justify-self-end">
             <p className="max-w-xs text-sm leading-relaxed text-bone-dim">
-              Each study names the sketches it grew from. Open one to rotate it, change its colour and read the
-              material notes.
+              Each study names the sketches it grew from. Open one to read its design notes, palette, materials and
+              source sketches in the design library.
             </p>
           </div>
         </div>
@@ -96,7 +96,7 @@ export async function FeaturedCreations() {
                   <p className="mt-5 text-xs leading-relaxed text-bone-faint">
                     Draws on {garment.contributingSketchIds.length} sketches ·{" "}
                     {garment.modelIsSample
-                      ? "3D preview uses the sample GLB"
+                      ? "Sample concept visual"
                       : garment.generationMode === "mock"
                         ? "Blender template preview · mock pipeline"
                         : garment.artworkMode === "procedural"
@@ -112,11 +112,11 @@ export async function FeaturedCreations() {
         <div className="mt-14 flex flex-col gap-6 border-t border-line pt-8 sm:flex-row sm:items-center sm:justify-between">
           <p className="max-w-xl text-xs leading-relaxed text-bone-faint">
             {allSample
-              ? "All three concepts currently open the same sample GLB dress form in the studio. Each entry has its own palette and notes, and the 3D viewer says clearly which asset it is showing."
+              ? "All three concepts currently use hand-made sample visuals. Each entry has its own palette and notes, and the design library says clearly which content is sample material."
               : "Every entry says where it came from: AI-generated, mock pipeline (no AI) or sample. Generated pieces use a stylised Blender template preview, not a manufacturing-ready garment."}
           </p>
           <ButtonLink href="/studio" variant="secondary" size="md" className="shrink-0">
-            Open the 3D studio
+            Open the sketch studio
           </ButtonLink>
         </div>
       </div>

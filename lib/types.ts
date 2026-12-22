@@ -83,6 +83,27 @@ export interface SketchSubmissionResult {
   notice: string;
 }
 
+/** Payload accepted by `submitStudioSketch()` from the drawing studio. */
+export interface StudioSketchSubmission {
+  front?: File;
+  back?: File;
+  category: SketchCategory;
+  title?: string;
+  description?: string;
+  prompt?: string;
+  contributorName?: string;
+}
+
+export interface StudioSketchSubmissionResult {
+  sketches: Sketch[];
+  job: GenerationJob;
+  /** False in the prototype: nothing is stored on a server. */
+  persisted: boolean;
+  /** True when the result came from the mock service, not a real API. */
+  mock: boolean;
+  notice: string;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Garments                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -113,7 +134,7 @@ export interface Garment {
   conceptImageUrl: string;
   /** Rendered preview of the generated 3D garment (backend garments only). */
   previewImageUrl?: string;
-  /** GLB file used by the 3D studio. */
+  /** GLB file produced by Blender (kept for download and projection mapping). */
   modelUrl: string;
   /** True when the GLB is a stand-in sample, not a garment generated for this concept. */
   modelIsSample: boolean;

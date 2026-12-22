@@ -11,13 +11,13 @@ export function TechnologyTeaser() {
           <div className="md:col-span-7">
             <p className="eyebrow text-bone-dim">06 — Technology</p>
             <h2 id="tech-heading" className="display mt-5 max-w-3xl text-[clamp(2rem,4.2vw,3.9rem)] text-bone">
-              Six stages from pencil line <span className="italic text-bone-dim">to interactive garment.</span>
+              Six stages from pencil line <span className="italic text-bone-dim">to managed garment design.</span>
             </h2>
           </div>
           <div className="md:col-span-5 md:justify-self-end">
             <p className="max-w-sm text-sm leading-relaxed text-bone-dim">
-              Upload, vision, reasoning, texture, 3D processing and visualisation. Today only the first and last stages
-              run in the browser. The rest are prepared, documented and waiting for a backend.
+              Sketch creation, vision, reasoning, texture, Blender processing and design management. Today the sketch
+              studio and design library run in the browser; the AI and Blender stages run in the connected backend.
             </p>
           </div>
         </div>

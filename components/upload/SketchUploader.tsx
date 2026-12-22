@@ -261,7 +261,7 @@ export function SketchUploader() {
             Submit another sketch
           </Button>
           <Link href="/studio" className={buttonClasses("secondary", "md")}>
-            <span>Open the 3D studio</span>
+            <span>Open the sketch studio</span>
             <ArrowUpRight size={14} aria-hidden="true" />
           </Link>
         </div>

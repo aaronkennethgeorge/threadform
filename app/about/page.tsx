@@ -7,7 +7,7 @@ import { isBackendConfigured } from "@/lib/api";
 export const metadata: Metadata = {
   title: "About",
   description:
-    "The idea behind THREADFORM: human creativity, computer vision, generative AI and 3D modelling in service of collaborative fashion design.",
+    "The idea behind THREADFORM: human creativity, computer vision, generative AI and Blender modelling in service of collaborative fashion design.",
 };
 
 const BRINGS = [
@@ -48,10 +48,10 @@ const ROLES = [
   },
   {
     index: "03",
-    title: "3D modelling",
+    title: "Blender modelling",
     kicker: "Making it tangible",
-    body: "A garment concept becomes a glTF model with materials, optimised for the web. In the browser, real-time rendering adds studio light, shadow and orbit controls, so a visitor can inspect the piece the way they would inspect a sample in a showroom.",
-    now: "One sample GLB dress form, built by a local script and labelled as a sample in the studio.",
+    body: "A garment blueprint goes into headless Blender, which applies artwork to a UV-mapped template, renders a preview and exports a GLB. The preview is managed in the design library, and the GLB is kept for projection mapping.",
+    now: "Blender-built template previews for generated concepts, plus the GLB files for projection mapping.",
   },
 ] as const;
 
@@ -82,7 +82,7 @@ export default function AboutPage() {
         ? "Runs in the backend: Google Gemini vision when GEMINI_API_KEY is set, or a labelled local mock reading."
         : role.index === "02"
           ? "Runs in the backend: Gemini designs the piece and paints panel artwork in live mode; mock mode is labelled and no AI is called. Sample concepts remain hand-written."
-          : "Sample GLB plus Blender-built template garments (tshirt, hoodie, jacket) for generated concepts. Template previews are not manufacturing-ready."
+          : "Sample concept visuals plus Blender-built template previews (tshirt, hoodie, jacket) for generated concepts. GLB files are kept for projection mapping. Template previews are not manufacturing-ready."
       : role.now,
   }));
 
@@ -95,7 +95,7 @@ export default function AboutPage() {
             A studio for ideas that need <span className="italic text-bone-dim">more than one hand.</span>
           </>
         }
-        lead="THREADFORM is an experimental fashion technology platform. It explores how human sketches, read by machines and combined with care, can become shared garment concepts and interactive 3D pieces."
+        lead="THREADFORM is an experimental fashion technology platform. It explores how human sketches, read by machines and combined with care, can become shared garment concepts and Blender previews for projection mapping."
       />
 
       {/* The idea */}
@@ -118,8 +118,8 @@ export default function AboutPage() {
                 </p>
                 <p>
                   {backendConnected
-                    ? "The project is deliberately small in scope. It is a research prototype with two halves: a Next.js interface (a gallery, an upload flow, a 3D studio) and a FastAPI backend that reads sketches, designs garments, paints artwork with Gemini and builds template previews in Blender. Without API credentials the backend runs in mock mode and labels its output."
-                    : "The project is deliberately small in scope. It is a frontend research prototype: a gallery, an upload flow, a 3D studio and a documented plan for the machine learning pipeline behind them. The backend, the database and the AI models live in backend/ and run in mock or live mode once connected. What exists now in this browser is the interface, the data contracts and a working 3D viewer."}
+                    ? "The project is deliberately small in scope. It is a research prototype with two halves: a Next.js interface (a gallery, a sketch studio with front and back drawing views, an upload flow and a design library) and a FastAPI backend that reads sketches, designs garments, paints artwork with Gemini and builds template previews in Blender. Without API credentials the backend runs in mock mode and labels its output."
+                    : "The project is deliberately small in scope. It is a frontend research prototype: a gallery, a sketch studio, an upload flow, a design library and a documented plan for the machine learning pipeline behind them. The backend, the database and the AI models live in backend/ and run in mock or live mode once connected. What exists now in this browser is the interface, the data contracts, a working drawing studio and the design library."}
                 </p>
               </div>
               <blockquote className="mt-12 border-l border-citron pl-6 md:pl-8">
@@ -184,7 +184,7 @@ export default function AboutPage() {
             </div>
             <div className="md:col-span-8">
               <h2 id="about-roles" className="display max-w-3xl text-[clamp(2rem,4.2vw,3.9rem)] text-bone">
-                Vision reads. AI proposes. <span className="italic text-bone-dim">3D makes it real.</span>
+                Vision reads. AI proposes. <span className="italic text-bone-dim">Blender builds the preview.</span>
               </h2>
             </div>
           </div>
@@ -251,7 +251,7 @@ export default function AboutPage() {
             Read the technology pipeline
           </ButtonLink>
           <ButtonLink href="/studio" variant="secondary" size="lg" iconAfter={<ArrowUpRight size={15} />}>
-            Open the 3D studio
+            Open the sketch studio
           </ButtonLink>
         </div>
       </section>

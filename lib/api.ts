@@ -15,6 +15,8 @@ import type {
   SketchQuery,
   SketchSubmissionResult,
   SketchUploadInput,
+  StudioSketchSubmission,
+  StudioSketchSubmissionResult,
   VoteResult,
 } from "@/lib/types";
 
@@ -30,6 +32,7 @@ import type {
  *   GET  /sketches?category=&query=&limit=&offset=     → Sketch[]
  *   GET  /sketches/:id                                 → Sketch
  *   POST /sketches            (multipart/form-data)    → { sketch, job, mode }
+ *   POST /studio/sketches     (multipart/form-data)    → { sketches, job, mode }
  *   GET  /garments                                     → Garment[]
  *   GET  /garments/:id                                 → Garment
  *   POST /fusions             { sketchIds, prompt? }   → GenerationJob
@@ -331,6 +334,63 @@ export async function uploadSketch(input: SketchUploadInput): Promise<SketchSubm
   mockJobs.set(jobId, job);
 
   return { sketch, job, persisted: false, mock: true, notice: MOCK_NOTICE };
+}
+
+/**
+ * Submit a front sketch, a back sketch, or both from the drawing studio.
+ *
+ * With a backend, POST /studio/sketches stores the sketches and starts the
+ * existing vision, design and Blender pipeline. Without a backend, this
+ * returns a labelled preview result and sends nothing.
+ */
+export async function submitStudioSketch(input: StudioSketchSubmission): Promise<StudioSketchSubmissionResult> {
+  if (isBackendConfigured) {
+    const form = new FormData();
+    if (input.front) form.set("front", input.front);
+    if (input.back) form.set("back", input.back);
+    form.set("category", input.category);
+    if (input.title) form.set("title", input.title);
+    if (input.description) form.set("description", input.description);
+    if (input.prompt) form.set("prompt", input.prompt);
+    if (input.contributorName) form.set("contributorName", input.contributorName);
+    const result = await request<{ sketches: Sketch[]; job: GenerationJob; mode?: "live" | "mock" }>(
+      "/studio/sketches",
+      { method: "POST", body: form },
+    );
+    const mock = result.job.mode === "mock" || result.mode === "mock";
+    return {
+      sketches: result.sketches,
+      job: result.job,
+      persisted: true,
+      mock,
+      notice: mock
+        ? "Sketches stored on the server. The backend is in mock mode, so no paid AI service was called."
+        : "Sketches stored. Gemini vision, design and Blender generation are running.",
+    };
+  }
+
+  await mockDelay(500);
+  const timestamp = nowIso();
+  const job: GenerationJob = {
+    id: makeId("local-studio"),
+    type: "fusion",
+    status: "queued",
+    progress: 0,
+    inputSketchIds: [],
+    mode: "mock",
+    message: "Frontend-only prototype: the sketch was not sent, and no AI analysis or Blender job was started.",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  mockJobs.set(job.id, job);
+  return {
+    sketches: [],
+    job,
+    persisted: false,
+    mock: true,
+    notice:
+      "Frontend-only prototype: your sketch was not uploaded or saved anywhere, and no AI analysis or Blender job was started.",
+  };
 }
 
 /* -------------------------------------------------------------------------- */

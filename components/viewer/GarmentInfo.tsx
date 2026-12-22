@@ -8,8 +8,6 @@ import type { Garment, Sketch } from "@/lib/types";
 interface GarmentInfoProps {
   garment: Garment;
   contributingSketches: Sketch[];
-  colourId: string;
-  onColourChange: (colourId: string) => void;
 }
 
 function SectionTitle({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
@@ -22,12 +20,10 @@ function SectionTitle({ icon, children }: { icon?: React.ReactNode; children: Re
 }
 
 /**
- * Right-hand information panel for the 3D studio:
- * name, category, AI design description (sample copy), contributing sketches,
- * materials and colour options.
+ * Design management panel: name, category, AI design description, palette,
+ * materials and contributing sketches. No live 3D viewer is used here.
  */
-export function GarmentInfo({ garment, contributingSketches, colourId, onColourChange }: GarmentInfoProps) {
-  const selectedColour = garment.palette.find((colour) => colour.id === colourId) ?? garment.palette[0];
+export function GarmentInfo({ garment, contributingSketches }: GarmentInfoProps) {
   const mode = garment.generationMode ?? (garment.modelIsSample ? "sample" : "ai");
   const isSample = mode === "sample";
   const proceduralArtwork = mode === "ai" && garment.artworkMode === "procedural";
@@ -46,7 +42,7 @@ export function GarmentInfo({ garment, contributingSketches, colourId, onColourC
       {/* Identity */}
       <header className="border-b border-line p-6 md:p-7">
         <p className="eyebrow text-bone-faint">{garment.category}</p>
-        <h2 className="display mt-3 text-4xl text-bone md:text-[2.75rem]">{garment.name}</h2>
+        <h3 className="display mt-3 text-4xl text-bone md:text-[2.75rem]">{garment.name}</h3>
         <p className="mt-3 text-sm text-bone-dim">{garment.subtitle}</p>
         <div className="mt-5 flex flex-wrap gap-2">
           {garment.tags.map((tag) => (
@@ -77,51 +73,29 @@ export function GarmentInfo({ garment, contributingSketches, colourId, onColourC
         <p className="mt-4 text-[15px] leading-relaxed text-bone/90">{garment.designDescription}</p>
       </section>
 
-      {/* Colour options */}
+      {/* Palette */}
       <section className="border-b border-line p-6 md:p-7">
-        <div className="flex items-center justify-between gap-4">
-          <SectionTitle icon={<Palette size={13} />}>Colour options</SectionTitle>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone-faint">
-            {selectedColour ? selectedColour.name : "—"}
-          </span>
-        </div>
-        <fieldset className="mt-5">
-          <legend className="sr-only">Choose a garment colour</legend>
-          <div className="flex flex-wrap gap-3">
-            {garment.palette.map((colour) => {
-              const checked = colour.id === colourId;
-              return (
-                <label
-                  key={colour.id}
-                  className={`group relative flex cursor-pointer items-center gap-3 border px-3 py-2.5 transition-colors ${
-                    checked ? "border-citron" : "border-bone/15 hover:border-bone/45"
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="garment-colour"
-                    value={colour.id}
-                    checked={checked}
-                    onChange={() => onColourChange(colour.id)}
-                    className="peer sr-only"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="h-5 w-5 rounded-full border border-bone/25"
-                    style={{ backgroundColor: colour.hex }}
-                  />
-                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-citron">
-                    {colour.name}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
+        <SectionTitle icon={<Palette size={13} />}>Palette</SectionTitle>
+        {garment.palette.length === 0 ? (
+          <p className="mt-4 text-sm text-bone-dim">No palette is recorded for this garment.</p>
+        ) : (
+          <ul className="mt-5 flex flex-wrap gap-3">
+            {garment.palette.map((colour) => (
+              <li key={colour.id} className="flex items-center gap-2.5 border border-bone/15 px-3 py-2">
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-5 rounded-full border border-bone/25"
+                  style={{ backgroundColor: colour.hex }}
+                />
+                <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone">{colour.name}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <p className="mt-4 text-xs leading-relaxed text-bone-faint">
           {isSample
-            ? "Colour options tint the shell material of the sample model live in the viewer."
-            : "Palette options recorded in the generated blueprint. The 3D model shows the generated artwork and base fabric colour."}
+            ? "Palette recorded for the sample concept. The sample visual is hand-made."
+            : "Palette recorded in the generated blueprint. The Blender preview uses the blueprint palette and artwork."}
         </p>
       </section>
 
@@ -142,8 +116,8 @@ export function GarmentInfo({ garment, contributingSketches, colourId, onColourC
         </dl>
         <p className="mt-5 text-xs leading-relaxed text-bone-faint">
           {isSample
-            ? "Material notes are concept copy. The sample GLB uses two simple materials."
-            : "Fabric notes come from the generated blueprint. The 3D view uses a stylised template mesh, not a manufacturing pattern."}
+            ? "Material notes are concept copy. The sample concept visual is a hand-made illustration."
+            : "Fabric notes come from the generated blueprint. Blender builds a stylised template preview, not a manufacturing pattern."}
         </p>
       </section>
 
@@ -153,7 +127,9 @@ export function GarmentInfo({ garment, contributingSketches, colourId, onColourC
           Contributing sketches ({contributingSketches.length})
         </SectionTitle>
         {contributingSketches.length === 0 ? (
-          <p className="mt-4 text-sm text-bone-dim">No sketch references are recorded for this garment.</p>
+          <p className="mt-4 text-sm text-bone-dim">
+            No sketch records are loaded for this garment. The blueprint reference list below shows the source sketches.
+          </p>
         ) : (
           <ul className="mt-5 space-y-3">
             {contributingSketches.map((sketch, index) => (
@@ -178,19 +154,35 @@ export function GarmentInfo({ garment, contributingSketches, colourId, onColourC
             ))}
           </ul>
         )}
+
+        {garment.blueprint?.sketch_references?.length ? (
+          <div className="mt-5">
+            <p className="eyebrow text-bone-faint">Blueprint source references</p>
+            <ul className="mt-3 space-y-2 text-xs leading-relaxed text-bone-dim">
+              {garment.blueprint.sketch_references.map((reference) => (
+                <li key={reference.sketch_id} className="flex gap-2.5">
+                  <span aria-hidden="true" className="mt-1.5 h-1 w-1 shrink-0 bg-citron" />
+                  <span>
+                    <span className="text-bone">{reference.title}</span> — {reference.role}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {garment.modelIsSample ? (
           <p className="mt-5 border-l border-citron/50 pl-3 text-xs leading-relaxed text-bone-dim">
-            The 3D view uses <span className="text-bone">sample-garment.glb</span>, a clearly labelled sample asset made
-            for this prototype. It is not generated from these sketches.
+            This sample concept uses hand-made sample content. It is not generated from these sketches.
           </p>
         ) : (
           <p className="mt-5 border-l border-citron/50 pl-3 text-xs leading-relaxed text-bone-dim">
             {mode === "mock"
-              ? "Built by the backend mock pipeline: no AI model read the sketches, designed the piece or painted the artwork. Blender applied the locally generated artwork to a prepared UV-mapped template."
+              ? "Built by the backend mock pipeline: no AI model read the sketches, designed the piece or painted the artwork. Blender applied locally generated artwork to a prepared UV-mapped template."
               : proceduralArtwork
                 ? "Designed by Gemini from the sketches and the direction, then built in Blender. The panel artwork uses the local procedural fallback because the image model was unavailable, so it is not AI artwork."
                 : "Generated by the backend AI pipeline, then applied to a prepared UV-mapped template in Blender."}{" "}
-            This is a template-based visual preview, not a manufacturing-ready garment.
+            The GLB output is kept for projection mapping. This is a template-based visual preview, not a manufacturing-ready garment.
             {garment.template ? ` Template: ${templateLabel}.` : ""}
           </p>
         )}

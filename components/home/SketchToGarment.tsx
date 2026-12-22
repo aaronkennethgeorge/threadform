@@ -33,8 +33,8 @@ export async function SketchToGarment() {
           <div className="md:col-span-5">
             <p className="max-w-md text-base leading-relaxed text-paper-dim">
               {isBackendConfigured
-                ? "Each garment concept keeps the sketches it draws on. The sample below is illustrative: new garments fused in the 3D studio carry a generated blueprint, contributor credits and a Blender template preview."
-                : "Each garment concept keeps the sketches it draws on. The flow below is illustrative sample content: the combining is done by hand for now, and the 3D view is a shared sample model."}
+                ? "Each garment concept keeps the sketches it draws on. The sample below is illustrative: new garments created in the sketch studio carry a generated blueprint, contributor credits and a Blender template preview."
+                : "Each garment concept keeps the sketches it draws on. The flow below is illustrative sample content: the combining is done by hand for now, and the concept visual is a shared sample illustration."}
             </p>
           </div>
         </div>
@@ -112,7 +112,7 @@ export async function SketchToGarment() {
                   className="shrink-0 pb-1"
                   iconAfter={<ArrowUpRight size={13} />}
                 >
-                  View in 3D
+                  View design
                 </ButtonLink>
               </figcaption>
             </figure>

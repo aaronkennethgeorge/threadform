@@ -1,28 +1,16 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Info } from "lucide-react";
+import { ChevronRight, Download, Sparkles } from "lucide-react";
+import { SketchStudio } from "@/components/studio/SketchStudio";
 import { FusionPanel } from "@/components/viewer/FusionPanel";
 import { GarmentInfo } from "@/components/viewer/GarmentInfo";
 import { TransformationTimeline } from "@/components/viewer/TransformationTimeline";
-import { ViewerControls } from "@/components/viewer/ViewerControls";
-import { Loader } from "@/components/ui/Loader";
 import { isBackendConfigured } from "@/lib/api";
 import { TRANSFORMATION_STEPS } from "@/lib/mock-data";
-import { useStudioStore } from "@/lib/store";
 import type { Garment, Sketch } from "@/lib/types";
-
-/** three.js, R3F and the GLB loader are only fetched on this page. */
-const GarmentViewer = dynamic(() => import("@/components/viewer/GarmentViewer"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-full min-h-[420px] w-full items-center justify-center bg-ink-soft">
-      <Loader label="Preparing the 3D studio" />
-    </div>
-  ),
-});
 
 interface StudioClientProps {
   garments: Garment[];
@@ -32,162 +20,236 @@ interface StudioClientProps {
 
 export function StudioClient({ garments, sketches, initialGarmentId }: StudioClientProps) {
   const router = useRouter();
-  const initialGarment = garments.find((g) => g.id === initialGarmentId) ?? garments[0];
-  const [garmentId, setGarmentId] = useState<string>(initialGarment?.id ?? "");
-  const [colourId, setColourId] = useState<string>(initialGarment?.defaultColourId ?? "");
+  const [createdGarments, setCreatedGarments] = useState<Garment[]>([]);
+  const [createdSketches, setCreatedSketches] = useState<Sketch[]>([]);
+  const [selectedId, setSelectedId] = useState(initialGarmentId);
 
-  const garment = useMemo(() => garments.find((g) => g.id === garmentId) ?? null, [garments, garmentId]);
+  const allGarments = useMemo(() => {
+    const fresh = createdGarments.filter((item) => !garments.some((garment) => garment.id === item.id));
+    return [...fresh, ...garments];
+  }, [createdGarments, garments]);
 
-  const sketchById = useMemo(() => new Map(sketches.map((sketch) => [sketch.id, sketch])), [sketches]);
+  const allSketches = useMemo(() => {
+    const fresh = createdSketches.filter((item) => !sketches.some((sketch) => sketch.id === item.id));
+    return [...fresh, ...sketches];
+  }, [createdSketches, sketches]);
+
+  const selectedGarment = useMemo(
+    () => allGarments.find((garment) => garment.id === selectedId) ?? allGarments[0] ?? null,
+    [allGarments, selectedId],
+  );
+
+  const sketchById = useMemo(() => new Map(allSketches.map((sketch) => [sketch.id, sketch])), [allSketches]);
   const contributingSketches = useMemo(() => {
-    if (!garment) return [];
-    return garment.contributingSketchIds
+    if (!selectedGarment) return [];
+    return selectedGarment.contributingSketchIds
       .map((id) => sketchById.get(id))
       .filter((sketch): sketch is Sketch => sketch !== undefined);
-  }, [garment, sketchById]);
+  }, [selectedGarment, sketchById]);
 
-  const colourHex = useMemo(() => {
-    if (!garment) return "#e6ded0";
-    const colour = garment.palette.find((option) => option.id === colourId) ?? garment.palette[0];
-    return colour?.hex ?? "#e6ded0";
-  }, [garment, colourId]);
-
-  // Start each studio visit from the front angle with a slow auto-spin.
   useEffect(() => {
-    useStudioStore.setState({ angle: "front", autoRotate: true });
+    if (initialGarmentId && garments.some((garment) => garment.id === initialGarmentId)) {
+      setSelectedId(initialGarmentId);
+    }
+  }, [initialGarmentId, garments]);
+
+  const handleGarmentReady = useCallback((garment: Garment) => {
+    setCreatedGarments((prev) => (prev.some((item) => item.id === garment.id) ? prev : [garment, ...prev]));
   }, []);
 
-  const selectGarment = useCallback(
+  const handleSketchesReady = useCallback((fresh: Sketch[]) => {
+    if (fresh.length === 0) return;
+    setCreatedSketches((prev) => {
+      const ids = new Set(prev.map((item) => item.id));
+      return [...prev, ...fresh.filter((item) => !ids.has(item.id))];
+    });
+  }, []);
+
+  const selectDesign = useCallback(
     (next: Garment) => {
-      setGarmentId(next.id);
-      setColourId(next.defaultColourId);
-      useStudioStore.getState().resetView();
-      useStudioStore.getState().setAutoRotate(true);
+      setSelectedId(next.id);
       router.replace(`/studio?garment=${encodeURIComponent(next.id)}`, { scroll: false });
     },
     [router],
   );
 
-  if (!garment) {
-    return (
-      <section className="mx-auto max-w-[1600px] px-5 pb-28 pt-28 md:px-10 md:pt-36">
-        <p className="eyebrow text-bone-dim">3D fashion studio</p>
-        <h1 className="display mt-5 max-w-3xl text-5xl text-bone md:text-7xl">No garments yet.</h1>
-        <p className="mt-6 max-w-xl text-base leading-relaxed text-bone-dim">
-          The data service returned no garment concepts. Add one to the sample data or connect the backend, then reload
-          this page.
-        </p>
-      </section>
-    );
-  }
+  const openDesign = useCallback(
+    (garmentId: string) => {
+      if (!garmentId) return;
+      setSelectedId(garmentId);
+      router.replace(`/studio?garment=${encodeURIComponent(garmentId)}`, { scroll: false });
+      window.setTimeout(() => {
+        document.getElementById("designs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    },
+    [router],
+  );
 
-  const garmentIndex = garments.findIndex((g) => g.id === garment.id) + 1;
-  const hasPipelineGarments = garments.some((g) => g.generationMode === "ai" || g.generationMode === "mock");
-  const viewerBadge = garment.modelIsSample
-    ? "Live 3D · sample GLB"
-    : garment.generationMode === "mock"
-      ? "Live 3D · mock pipeline (no AI)"
-      : garment.artworkMode === "procedural"
-        ? "Live 3D · AI design · procedural artwork"
-        : "Live 3D · AI-generated concept";
+  const selectedIndex = selectedGarment ? allGarments.findIndex((garment) => garment.id === selectedGarment.id) + 1 : 0;
+  const designBadge = selectedGarment
+    ? selectedGarment.modelIsSample
+      ? "Sample concept visual"
+      : selectedGarment.generationMode === "mock"
+        ? "Mock pipeline · no AI"
+        : selectedGarment.artworkMode === "procedural"
+          ? "AI design · procedural artwork"
+          : "AI-generated concept"
+    : "";
 
   return (
     <section className="mx-auto max-w-[1600px] px-5 pb-24 pt-28 md:px-10 md:pt-36">
       {/* Page head */}
       <div className="grid gap-8 md:grid-cols-12 md:items-end">
         <div className="md:col-span-8">
-          <p className="eyebrow text-bone-dim">3D fashion studio</p>
+          <p className="eyebrow text-bone-dim">Fashion sketch studio</p>
           <h1 className="display mt-5 max-w-4xl text-[2.75rem] text-bone sm:text-6xl lg:text-7xl">
-            Study the garment <span className="italic text-bone-dim">from every angle.</span>
+            Draw the line. <span className="italic text-bone-dim">Build the garment.</span>
           </h1>
         </div>
         <p className="max-w-sm text-sm leading-relaxed text-bone-dim md:col-span-4 md:justify-self-end">
-          {hasPipelineGarments
-            ? "Rotate, zoom and explore each piece. Every garment is labelled by origin: AI-generated, mock pipeline (no AI) or a hand-made sample."
-            : isBackendConfigured
-              ? "Rotate, zoom and explore the sample pieces. Fuse sketches below to generate a new garment through the connected backend."
-              : "Rotate, zoom and change colour. The piece below is a live 3D sample. The concept notes and sketch references are sample content until the AI pipeline is connected."}
+          Sketch front and back views on the canvas. Gemini reads your drawings, designs a blueprint, and Blender
+          builds the preview. Manage every design and its source sketches in one place.
         </p>
       </div>
 
-      {/* Garment switcher */}
-      <div className="mt-12 border-y border-line">
-        <div className="scrollbar-none flex items-stretch overflow-x-auto" role="tablist" aria-label="Garment concepts">
-          {garments.map((item) => {
-            const active = item.id === garment.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectGarment(item)}
-                className={`group flex min-w-[220px] flex-1 items-start justify-between gap-6 border-r border-line px-1 py-5 text-left transition-colors last:border-r-0 md:px-5 ${
-                  active ? "bg-bone/[0.04]" : "hover:bg-bone/[0.02]"
-                }`}
+      <div className="mt-10">
+        <SketchStudio
+          onGarmentReady={handleGarmentReady}
+          onSketchesReady={handleSketchesReady}
+          onOpenDesign={openDesign}
+        />
+      </div>
+
+      {/* Design management */}
+      <div id="designs" className="mt-20 scroll-mt-24">
+        <div className="grid gap-8 md:grid-cols-12 md:items-end">
+          <div className="md:col-span-8">
+            <p className="eyebrow text-bone-dim">Design library — manage concepts</p>
+            <h2 className="display mt-5 max-w-3xl text-4xl text-bone md:text-5xl">
+              Every design, <span className="italic text-bone-dim">with its receipts.</span>
+            </h2>
+          </div>
+          <p className="max-w-sm text-sm leading-relaxed text-bone-dim md:col-span-4 md:justify-self-end">
+            Open a design to read its blueprint, palette, materials and source sketches. Sample concepts, mock
+            pipeline output and live AI output are always labelled.
+          </p>
+        </div>
+
+        {!selectedGarment ? (
+          <div className="mt-10 border border-line bg-ink-soft p-6 md:p-8">
+            <p className="text-sm leading-relaxed text-bone-dim">
+              The data service returned no garment concepts yet. Submit a sketch above to create the first design.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Design switcher */}
+            <div className="mt-10 border-y border-line">
+              <div
+                className="scrollbar-none flex items-stretch overflow-x-auto"
+                role="tablist"
+                aria-label="Garment designs"
               >
-                <span>
-                  <span className="block font-mono text-[10px] uppercase tracking-[0.16em] text-bone-faint">
-                    Concept 0{garments.indexOf(item) + 1}
-                  </span>
-                  <span className={`mt-2 block font-serif text-2xl transition-colors ${active ? "text-citron" : "text-bone group-hover:text-bone"}`}>
-                    {item.name}
-                  </span>
-                  <span className="mt-1 block text-xs text-bone-dim">{item.subtitle}</span>
-                </span>
-                <ChevronRight
-                  size={16}
-                  aria-hidden="true"
-                  className={`mt-1 shrink-0 transition-all ${active ? "translate-x-0 text-citron" : "-translate-x-1 text-bone-faint opacity-0 group-hover:translate-x-0 group-hover:opacity-100"}`}
-                />
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Viewer + information panel */}
-      <div className="mt-8 grid gap-8 lg:grid-cols-12 lg:gap-10">
-        <div className="lg:col-span-7 xl:col-span-8">
-          <div className="border border-line bg-[#0e0e0f]">
-            <GarmentViewer
-              key={garment.id}
-              modelUrl={garment.modelUrl}
-              colourHex={colourHex}
-              interactive
-              posterSrc={garment.conceptImageUrl}
-              badge={viewerBadge}
-              className="h-[62svh] min-h-[420px] w-full sm:h-[70svh] lg:h-[74svh] lg:max-h-[780px]"
-              ariaLabel={`Interactive 3D view of ${garment.name}. Drag to rotate, scroll or pinch to zoom, or use the angle buttons below.`}
-            />
-            <div className="border-t border-line px-4 py-5 md:px-6">
-              <ViewerControls />
+                {allGarments.map((item) => {
+                  const active = item.id === selectedGarment.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => selectDesign(item)}
+                      className={`group flex min-w-[220px] flex-1 items-start justify-between gap-6 border-r border-line px-1 py-5 text-left transition-colors last:border-r-0 md:px-5 ${
+                        active ? "bg-bone/[0.04]" : "hover:bg-bone/[0.02]"
+                      }`}
+                    >
+                      <span>
+                        <span className="block font-mono text-[10px] uppercase tracking-[0.16em] text-bone-faint">
+                          Concept {String(allGarments.indexOf(item) + 1).padStart(2, "0")}
+                        </span>
+                        <span
+                          className={`mt-2 block font-serif text-2xl transition-colors ${
+                            active ? "text-citron" : "text-bone group-hover:text-bone"
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                        <span className="mt-1 block text-xs text-bone-dim">{item.subtitle}</span>
+                      </span>
+                      <ChevronRight
+                        size={16}
+                        aria-hidden="true"
+                        className={`mt-1 shrink-0 transition-all ${
+                          active
+                            ? "translate-x-0 text-citron"
+                            : "-translate-x-1 text-bone-faint opacity-0 group-hover:translate-x-0 group-hover:opacity-100"
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          <div className="mt-4 flex flex-col gap-2 text-xs leading-relaxed text-bone-faint sm:flex-row sm:items-center sm:justify-between">
-            <p className="flex items-start gap-2">
-              <Info size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
-              <span>Drag to rotate. Scroll or pinch to zoom. Use the angle buttons for fixed views.</span>
-            </p>
-            <p className="font-mono text-[10px] uppercase tracking-[0.14em]">
-              {String(garmentIndex).padStart(2, "0")} / {String(garments.length).padStart(2, "0")} · {garment.modelUrl}
-            </p>
-          </div>
-        </div>
+            {/* Preview + information panel */}
+            <div className="mt-8 grid gap-8 lg:grid-cols-12 lg:gap-10">
+              <div className="lg:col-span-7 xl:col-span-8">
+                <div className="border border-line bg-[#0e0e0f]">
+                  <div className="relative aspect-[4/5] max-h-[760px] w-full overflow-hidden bg-ink-soft sm:aspect-[5/4]">
+                    <Image
+                      key={selectedGarment.id}
+                      src={selectedGarment.conceptImageUrl}
+                      alt={`Concept visual for ${selectedGarment.name}`}
+                      fill
+                      sizes="(min-width: 1024px) 55vw, 100vw"
+                      className="object-cover"
+                    />
+                    <p className="eyebrow pointer-events-none absolute left-4 top-4 border border-bone/20 bg-ink/65 px-2.5 py-1 text-bone backdrop-blur-sm md:left-5 md:top-5">
+                      {designBadge}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-3 border-t border-line px-4 py-4 text-xs leading-relaxed text-bone-dim sm:flex-row sm:items-center sm:justify-between md:px-6">
+                    <p className="flex items-start gap-2">
+                      <Sparkles size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-citron" />
+                      <span>
+                        {selectedGarment.modelIsSample
+                          ? "Hand-made sample concept visual. It is not AI-generated."
+                          : selectedGarment.generationMode === "mock"
+                            ? "Built by the mock pipeline (no AI). Blender preview."
+                            : "Blender template preview generated from the AI blueprint. Not manufacturing-ready."}
+                      </span>
+                    </p>
+                    <div className="flex shrink-0 flex-wrap items-center gap-3">
+                      {selectedGarment.modelUrl ? (
+                        <a
+                          href={selectedGarment.modelUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim underline decoration-bone/30 underline-offset-4 transition-colors hover:text-citron"
+                        >
+                          <Download size={12} aria-hidden="true" />
+                          GLB for projection mapping
+                        </a>
+                      ) : null}
+                      <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone-faint">
+                        {String(selectedIndex).padStart(2, "0")} / {String(allGarments.length).padStart(2, "0")}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-        <div className="flex flex-col gap-8 lg:col-span-5 xl:col-span-4">
-          <GarmentInfo
-            garment={garment}
-            contributingSketches={contributingSketches}
-            colourId={colourId}
-            onColourChange={setColourId}
-          />
-          <TransformationTimeline steps={TRANSFORMATION_STEPS} connected={isBackendConfigured} />
-        </div>
+              <div className="flex flex-col gap-8 lg:col-span-5 xl:col-span-4">
+                <GarmentInfo garment={selectedGarment} contributingSketches={contributingSketches} />
+                <TransformationTimeline steps={TRANSFORMATION_STEPS} connected={isBackendConfigured} />
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
-      <FusionPanel sketches={sketches} />
+      {/* Existing fusion flow, preserved for gallery sketches */}
+      <FusionPanel sketches={allSketches} />
     </section>
   );
 }

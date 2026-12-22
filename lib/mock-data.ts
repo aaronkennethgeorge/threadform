@@ -354,30 +354,30 @@ export const GARMENTS: Garment[] = [
 export const HOW_IT_WORKS: ProcessStep[] = [
   {
     index: "01",
-    title: "Submit a sketch",
-    body: "Draw a garment by hand, photograph it, and add it to the platform. A pencil line on paper is enough to start.",
-    now: "The upload screen validates and previews the file. Nothing is sent or stored yet.",
+    title: "Draw or upload a sketch",
+    body: "Draw front and back garment views in the sketch studio, or upload an existing drawing. A pencil line is enough to start.",
+    now: "The sketch studio supports mouse, touch and stylus drawing with PNG download. The upload screen validates and previews files.",
     later: "The image is stored and linked to a contributor profile.",
   },
   {
     index: "02",
     title: "Read the drawing",
-    body: "A vision model studies the sketch for silhouette, seams, material cues and proportions.",
-    now: "Descriptions in the sample data were written by hand.",
+    body: "A vision model studies each sketch for silhouette, seams, material cues and proportions.",
+    now: "The studio calls Gemini vision for each submitted view when the backend is connected; mock readings are labelled.",
     later: "A vision service returns a structured reading of each sketch.",
   },
   {
     index: "03",
     title: "Compose a concept",
-    body: "Several sketches are read together. Shared ideas are kept, conflicts are resolved, and one garment direction is proposed.",
-    now: "Each sample garment lists the sketches it draws on. The list is fixed sample data.",
+    body: "Front and back views are read together. Shared ideas are kept, conflicts are resolved, and one garment blueprint is proposed.",
+    now: "The studio displays the returned blueprint, palette and design description alongside the preview.",
     later: "A reasoning and image model drafts the concept and records which sketch contributed what.",
   },
   {
     index: "04",
-    title: "Build the garment",
-    body: "The concept is turned into a 3D garment with materials, colour options and a viewer that runs in the browser.",
-    now: "The studio loads one sample GLB dress form and recolours its shell material.",
+    title: "Build the preview",
+    body: "The blueprint goes into the existing Blender pipeline, which applies the artwork to a UV-mapped template and saves the GLB for projection mapping.",
+    now: "The design library stores each garment with its blueprint, palette, materials and source sketches.",
     later: "A garment generator produces a GLB per concept, stored outside the frontend code.",
   },
 ];
@@ -404,8 +404,8 @@ export const TRANSFORMATION_STEPS: TransformationStep[] = [
   {
     id: "final",
     index: "04",
-    title: "Final 3D garment",
-    body: "Generated garments use a Blender-built template preview (tshirt, hoodie, jacket) with generated artwork. Sample concepts still use the sample GLB. Not manufacturing-ready.",
+    title: "Final garment preview",
+    body: "Generated garments use a Blender-built template preview (tshirt, hoodie, jacket) with generated artwork and keep the GLB for projection mapping. Sample concepts use hand-made visuals. Not manufacturing-ready.",
   },
 ];
 
@@ -419,7 +419,7 @@ export const PIPELINE_STAGES: PipelineStage[] = [
       "The upload form accepts PNG, JPG and WEBP files up to 5 MB, checks the file type before anything else happens, and lets the contributor pick a category and add a description. The backend checks the file again, stores it in object storage and creates the sketch record and vision job.",
     inputs: ["Image file", "Category", "Optional title and description"],
     outputs: ["Stored image reference", "Sketch record"],
-    now: "Validation, preview and a mock submission result in the browser.",
+    now: "Draw front and back views in the sketch studio, or upload and preview a file.",
     later: "Multipart upload to the API, file in Supabase Storage, row in Postgres.",
   },
   {
@@ -431,7 +431,7 @@ export const PIPELINE_STAGES: PipelineStage[] = [
       "A vision model looks at silhouette, shoulder and hem lines, seams, closures, pockets and texture cues. The result is a structured description, not free text: stable keys the later steps can reason over. Confidence is recorded so weak readings can be shown to a curator.",
     inputs: ["Sketch image"],
     outputs: ["Structured garment attributes", "Confidence notes"],
-    now: "Not connected. Sample descriptions are hand written.",
+    now: "Connected: the sketch studio sends front and back views to Gemini vision, or a labelled mock reading.",
     later: "A vision model called from the backend, results cached per sketch.",
   },
   {
@@ -443,7 +443,7 @@ export const PIPELINE_STAGES: PipelineStage[] = [
       "When a garment draws on more than one sketch, something has to decide what stays. The reasoning step weighs the attributes, proposes a coherent garment, writes the design description, and keeps a record of which sketch contributed which idea. That record is what the studio shows as sketch references.",
     inputs: ["Structured attributes from one or more sketches", "Optional curator prompt"],
     outputs: ["Design brief", "Contribution map", "Design description"],
-    now: "Not connected. Garment copy and sketch references are sample data.",
+    now: "Connected: the sketch studio displays the generated blueprint and records which view contributed what.",
     later: "A reasoning model behind a job queue, with the brief stored with the garment.",
   },
   {
@@ -452,10 +452,10 @@ export const PIPELINE_STAGES: PipelineStage[] = [
     title: "Texture generation",
     summary: "The concept gains surface: weave, colour, finish.",
     detail:
-      "Texture generation turns material notes into image textures and a palette. Colour options are generated as a small family that respects the fabric, not a generic hue shift. Every output is stored next to the garment so the viewer can load it as a normal texture map.",
+      "Texture generation turns material notes into image textures and a palette. Colour options are generated as a small family that respects the fabric, not a generic hue shift. Every output is stored next to the garment for Blender and for projection mapping.",
     inputs: ["Design brief", "Material notes"],
     outputs: ["Base colour textures", "Normal / roughness maps", "Palette options"],
-    now: "Not connected. The viewer tints the sample model's shell material.",
+    now: "Connected: Gemini image artwork is used when quota is available; otherwise procedural artwork is labelled.",
     later: "Image generation for textures, stored in object storage and served via CDN.",
   },
   {
@@ -467,19 +467,19 @@ export const PIPELINE_STAGES: PipelineStage[] = [
       "Garment geometry is produced or adapted from pattern data, given materials, optimised for the web, and exported as glTF Binary. Files stay outside the frontend source and are served from a model folder or a CDN. A garment record stores the model URL, materials and palette.",
     inputs: ["Design brief", "Textures", "Pattern data"],
     outputs: ["Optimised GLB file", "Garment record"],
-    now: "One sample GLB, generated by a local script and labelled as a sample.",
+    now: "Connected: headless Blender builds a template preview and GLB for each submitted sketch.",
     later: "A garment pipeline in the backend, output published to storage.",
   },
   {
-    id: "viewer",
+    id: "designs",
     index: "06",
-    title: "Interactive visualisation",
-    summary: "The garment is explored in the browser, at any angle.",
+    title: "Design management",
+    summary: "Every garment is reviewed and managed with its blueprint and sources.",
     detail:
-      "The studio loads the GLB with React Three Fiber, adds neutral studio light, and gives the visitor orbit, zoom, angle presets, colour options and a contribution record. If a model is missing, the page says so and stays usable. The 3D code is loaded only on pages that need it.",
-    inputs: ["GLB file", "Garment record"],
-    outputs: ["Live 3D view", "Colour variants"],
-    now: "Working: orbit, zoom, presets, colour tinting, loading and error states.",
-    later: "More garments, texture maps and saved colourways per contributor.",
+      "The design library shows each concept with its preview, palette, materials, blueprint, source sketches and origin label. AI-generated, mock pipeline and sample content stay clearly separated. The GLB output is kept for projection mapping instead of an in-browser 3D viewer.",
+    inputs: ["Blender preview", "Blueprint", "Garment record"],
+    outputs: ["Design library", "GLB for projection mapping"],
+    now: "Working: design library with previews, blueprint details, sketch references and origins.",
+    later: "More designs, saved colourways and projection-mapping presets per contributor.",
   },
 ];
