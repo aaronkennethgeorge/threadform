@@ -42,10 +42,20 @@ class Settings(BaseSettings):
 
     # --------------------------------------------------------------- Gemini
     gemini_api_key: str | None = None
-    gemini_text_model: str = "gemini-3.5-flash"
+    gemini_text_model: str = "gemini-3.5-flash-lite"
+    # Used once if the primary text model fails after its retries (for example,
+    # 503 high demand). Set empty to disable.
+    gemini_fallback_text_model: str | None = "gemini-4-hydrogen"
     gemini_image_model: str = "gemini-3.1-flash-image"
-    gemini_max_retries: int = 1
+    gemini_max_retries: int = 3
     gemini_timeout_seconds: int = 120
+    # Low thinking keeps structured design calls fast. Use "minimal" for speed
+    # or "medium"/"high" for more reasoning time.
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
+    # procedural: if the image model fails (for example, quota is 0 on the free
+    # tier), draw panel textures locally and label the garment as AI design with
+    # procedural artwork. fail: stop the job with the provider error.
+    artwork_fallback: Literal["procedural", "fail"] = "procedural"
 
     # ----------------------------------------------------------------- auth
     require_auth: bool = False

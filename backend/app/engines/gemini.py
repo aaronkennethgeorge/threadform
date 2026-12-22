@@ -53,7 +53,11 @@ def _extract_text(response: Any) -> str:
     for candidate in candidates:
         content = getattr(candidate, "content", None)
         parts = getattr(content, "parts", None) or []
-        texts = [part.text for part in parts if getattr(part, "text", None)]
+        texts = [
+            part.text
+            for part in parts
+            if getattr(part, "text", None) and not getattr(part, "thought", False)
+        ]
         if texts:
             return "\n".join(texts)
     text = getattr(response, "text", None)
@@ -67,6 +71,8 @@ def _extract_images(response: Any) -> list[tuple[bytes, str]]:
         content = getattr(candidate, "content", None)
         parts = getattr(content, "parts", None) or []
         for part in parts:
+            if getattr(part, "thought", False):
+                continue
             blob = getattr(part, "inline_data", None)
             if blob is None:
                 continue
@@ -89,16 +95,37 @@ def _usage_from_response(response: Any) -> tuple[int | None, int | None]:
     )
 
 
+def _is_transient_error(exc: Exception) -> bool:
+    """True for rate limits, overload and timeouts that are worth retrying."""
+    text = str(exc).lower()
+    markers = (
+        "unavailable",
+        "503",
+        "deadline",
+        "504",
+        "429",
+        "resource_exhausted",
+        "500",
+        "502",
+        "timed out",
+        "timeout",
+        "connection",
+        "temporar",
+        "overloaded",
+    )
+    return any(marker in text for marker in markers)
+
+
 def _parse_json(text: str) -> Any:
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
     try:
-        return json.loads(cleaned)
+        return json.loads(cleaned, strict=False)
     except json.JSONDecodeError:
         start, end = cleaned.find("{"), cleaned.rfind("}")
         if start != -1 and end > start:
-            return json.loads(cleaned[start : end + 1])
+            return json.loads(cleaned[start : end + 1], strict=False)
         raise
 
 
@@ -116,10 +143,18 @@ class GeminiEngine:
     def _client_or_raise(self) -> Any:
         if self._client is None:
             from google import genai
+            from google.genai import types
 
-            if not self._settings.gemini_api_key:
-                raise ProviderError("GEMINI_API_KEY is not configured.", code="missing_credentials")
-            self._client = genai.Client(api_key=self._settings.gemini_api_key)
+            if not (self._settings.gemini_api_key or "").strip():
+                raise ProviderError(
+                    "GEMINI_API_KEY is not configured. Set it in the backend environment to use live AI.",
+                    code="missing_credentials",
+                )
+            timeout_ms = max(1, int(self._settings.gemini_timeout_seconds)) * 1000
+            self._client = genai.Client(
+                api_key=self._settings.gemini_api_key.strip(),
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
         return self._client
 
     async def _generate(self, **kwargs: Any) -> Any:
@@ -148,43 +183,83 @@ class GeminiEngine:
     ) -> tuple[SchemaT, Usage]:
         from google.genai import types
 
+        # Pass JSON Schema instead of the Pydantic class: the Gemini API rejects
+        # the additionalProperties field that Pydantic's strict models add to
+        # response_schema. The server still validates the answer with Pydantic.
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_schema=schema,
+            response_json_schema=schema.model_json_schema(),
             temperature=0.2,
+            thinking_config=types.ThinkingConfig(thinking_level=self._settings.gemini_thinking_level),
             **(extra_config or {}),
         )
+        primary_attempts = self._settings.gemini_max_retries + 1
+        model_plan: list[tuple[str, int]] = [(model, primary_attempts)]
+        fallback_model = self._settings.gemini_fallback_text_model
+        if fallback_model and fallback_model != model:
+            model_plan.append((fallback_model, 1))
+
         last_error: Exception | None = None
-        for attempt in range(self._settings.gemini_max_retries + 1):
-            try:
-                response = await self._generate(model=model, contents=contents, config=config)
-                raw = _extract_text(response)
-                if not raw.strip():
-                    raise ValueError("the model returned an empty response")
-                parsed = schema.model_validate(_parse_json(raw))
+        last_kind = "request"
+        for model_name, attempts in model_plan:
+            for attempt in range(attempts):
+                if attempt:
+                    await asyncio.sleep(min(2 * attempt, 8))
+                try:
+                    response = await self._generate(
+                        model=model_name, contents=contents, config=config
+                    )
+                except ProviderError:
+                    raise  # missing credentials are not retryable
+                except Exception as exc:  # noqa: BLE001 - classify network and API failures
+                    last_error, last_kind = exc, "request"
+                    retryable = _is_transient_error(exc)
+                    logger.warning(
+                        "Gemini %s request on %s failed on attempt %s/%s: %s",
+                        operation,
+                        model_name,
+                        attempt + 1,
+                        attempts,
+                        str(exc)[:300],
+                    )
+                    if not retryable:
+                        break
+                    continue
+                try:
+                    raw = _extract_text(response)
+                    if not raw.strip():
+                        raise ValueError("the model returned an empty response")
+                    parsed = schema.model_validate(_parse_json(raw))
+                except Exception as exc:  # noqa: BLE001 - JSON or schema validation failures are retried
+                    last_error, last_kind = exc, "invalid"
+                    logger.warning(
+                        "Gemini %s on %s returned an invalid response on attempt %s/%s: %s",
+                        operation,
+                        model_name,
+                        attempt + 1,
+                        attempts,
+                        str(exc)[:300],
+                    )
+                    continue
                 input_tokens, output_tokens = _usage_from_response(response)
                 usage = Usage(
                     provider=self.provider,
-                    model=model,
+                    model=model_name,
                     operation=operation,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     estimated_cost_usd=self._text_cost(input_tokens, output_tokens),
                 )
                 return parsed, usage
-            except Exception as exc:  # noqa: BLE001 - retry provider and validation errors alike
-                last_error = exc
-                logger.warning(
-                    "Gemini %s failed on attempt %s/%s: %s",
-                    operation,
-                    attempt + 1,
-                    self._settings.gemini_max_retries + 1,
-                    str(exc)[:300],
-                )
+        if last_kind == "invalid":
+            raise ProviderError(
+                f"The AI provider returned an invalid '{operation}' response: {str(last_error)[:240]}",
+                code="ai_invalid_response",
+            )
         raise ProviderError(
-            f"The AI provider could not complete '{operation}': {str(last_error)[:240]}",
-            code="ai_generation_failed",
+            f"The AI provider request failed for '{operation}': {str(last_error)[:240]}",
+            code="ai_request_failed",
         )
 
     # --------------------------------------------------------- public API
@@ -247,14 +322,32 @@ class GeminiEngine:
         aspect = ASPECT_RATIOS.get(placement.panel, "1:1")
         config = types.GenerateContentConfig(
             response_modalities=["IMAGE"],
-            image_config=types.ImageConfig(aspect_ratio=aspect, output_mime_type="image/png"),
+            image_config=types.ImageConfig(aspect_ratio=aspect),
         )
         last_error: str = "no image was returned"
         for attempt in range(self._settings.gemini_max_retries + 1):
+            if attempt:
+                await asyncio.sleep(min(2 * attempt, 8))
             try:
                 response = await self._generate(
                     model=self.image_model, contents=contents, config=config
                 )
+            except ProviderError:
+                raise  # missing credentials are not retryable
+            except Exception as exc:  # noqa: BLE001 - request/API failures
+                last_error = str(exc)[:240]
+                logger.warning(
+                    "Gemini artwork request for %s failed on attempt %s/%s: %s",
+                    placement.panel,
+                    attempt + 1,
+                    self._settings.gemini_max_retries + 1,
+                    last_error,
+                )
+                error_text = str(exc).lower()
+                if not _is_transient_error(exc) or "limit: 0" in error_text or "billing" in error_text:
+                    break  # quota 0 and bad requests will not improve with retries
+                continue
+            try:
                 images = _extract_images(response)
                 if not images:
                     text = _extract_text(response).strip()
@@ -267,27 +360,28 @@ class GeminiEngine:
                     image.verify()
                 with Image.open(io.BytesIO(data)) as image:
                     mime = Image.MIME.get(image.format or "PNG", mime)
-                input_tokens, output_tokens = _usage_from_response(response)
-                usage = Usage(
-                    provider=self.provider,
-                    model=self.image_model,
-                    operation="generate_artwork",
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    images=1,
-                    estimated_cost_usd=self._image_cost(1),
-                    extra={"panel": placement.panel},
-                )
-                return PanelArtwork(data=data, mime_type=mime, usage=usage)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - empty or invalid image responses are retried
                 last_error = str(exc)[:240]
                 logger.warning(
-                    "Gemini artwork for %s failed on attempt %s/%s: %s",
+                    "Gemini artwork for %s returned an invalid image on attempt %s/%s: %s",
                     placement.panel,
                     attempt + 1,
                     self._settings.gemini_max_retries + 1,
                     last_error,
                 )
+                continue
+            input_tokens, output_tokens = _usage_from_response(response)
+            usage = Usage(
+                provider=self.provider,
+                model=self.image_model,
+                operation="generate_artwork",
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                images=1,
+                estimated_cost_usd=self._image_cost(1),
+                extra={"panel": placement.panel},
+            )
+            return PanelArtwork(data=data, mime_type=mime, usage=usage)
         raise ProviderError(
             f"The image model could not generate the {placement.panel} artwork: {last_error}",
             code="artwork_generation_failed",

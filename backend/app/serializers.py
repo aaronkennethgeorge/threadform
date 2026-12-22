@@ -27,6 +27,7 @@ GARMENT_PUBLIC_FIELDS = (
     "modelUrl",
     "modelIsSample",
     "generationMode",
+    "artworkMode",
     "designDescription",
     "subtitle",
     "year",
@@ -53,6 +54,8 @@ JOB_PUBLIC_FIELDS = (
     "message",
     "error",
     "mode",
+    "artworkMode",
+    "artworkFallbackReason",
     "analyses",
     "blueprint",
     "estimatedCostUsd",
@@ -82,6 +85,10 @@ def sketch_public(row: dict[str, Any]) -> dict[str, Any]:
 def garment_public(row: dict[str, Any]) -> dict[str, Any]:
     out = {key: row.get(key) for key in GARMENT_PUBLIC_FIELDS if key in row}
     out.setdefault("generationMode", "sample" if row.get("modelIsSample") else "ai")
+    out.setdefault(
+        "artworkMode",
+        "sample" if out.get("generationMode") == "sample" else ("mock" if out.get("generationMode") == "mock" else "ai"),
+    )
     out.setdefault("modelIsSample", False)
     out.setdefault("defaultColourId", (out.get("palette") or [{}])[0].get("id", "primary"))
     out.setdefault("year", "")

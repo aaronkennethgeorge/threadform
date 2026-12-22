@@ -119,6 +119,8 @@ export interface Garment {
   modelIsSample: boolean;
   /** "ai" = live AI pipeline, "mock" = local mock pipeline (no AI), "sample" = prototype sample. */
   generationMode?: GarmentGenerationMode;
+  /** How the panel artwork was made: "ai" = Gemini image model, "procedural" = local fallback in a live run, "mock" = mock pipeline. */
+  artworkMode?: "ai" | "procedural" | "mock";
   /** Concept description shown as the "AI design description" (sample copy in the prototype). */
   designDescription: string;
   /** Short editorial line used on cards. */
@@ -276,6 +278,10 @@ export interface GenerationJob {
   prompt?: string | null;
   /** "live" = real AI providers, "mock" = local mock pipeline (no AI calls). */
   mode?: "live" | "mock";
+  /** How the panel artwork was made in this job. */
+  artworkMode?: "ai" | "procedural" | "mock";
+  /** Safe message from the image model when the procedural artwork fallback was used. */
+  artworkFallbackReason?: string | null;
   error?: string | null;
   blueprint?: GarmentBlueprint | null;
   analyses?: SketchAnalysis[] | null;

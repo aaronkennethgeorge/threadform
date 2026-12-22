@@ -19,6 +19,7 @@ from typing import Any
 
 from app.context import AppContext
 from app.engines.base import SketchInput, Usage
+from app.engines.mock import MockEngine
 from app.errors import PipelineError, ProviderError
 from app.schemas import (
     ArtworkPlacement,
@@ -358,6 +359,10 @@ async def stage_artwork(ctx: AppContext, job_id: str) -> dict[str, Any]:
     panels = [panel for panel in (*REQUIRED_PANELS, "extra") if panel in placements]
     panels = panels[: ctx.settings.max_artwork_panels]
     done: set[str] = set(job.get("artworkPanels") or [])
+    live_engine = ctx.engine.mode == "live"
+    artwork_mode = job.get("artworkMode") or ("ai" if live_engine else "mock")
+    fallback_reason = job.get("artworkFallbackReason")
+    fallback_engine: MockEngine | None = None
 
     for index, panel in enumerate(panels):
         target = work_dir / f"{panel}.jpg"
@@ -365,10 +370,39 @@ async def stage_artwork(ctx: AppContext, job_id: str) -> dict[str, Any]:
             continue
         placement = placements[panel]
         references = inputs[:3] if panel in ("front", "back") else inputs[:2]
-        try:
-            artwork = await ctx.engine.generate_panel(blueprint, placement, references)
-        except ProviderError as exc:
-            raise PipelineError("generating_artwork", exc.message) from exc
+        if fallback_engine is not None:
+            # The image model is already known to be unavailable for this job;
+            # do not spend more retries on the remaining panels.
+            artwork = await fallback_engine.generate_panel(blueprint, placement, references)
+            artwork.usage = Usage(
+                provider="procedural-fallback",
+                model="procedural-patterns",
+                operation=f"generate_artwork:{panel}",
+                images=0,
+                estimated_cost_usd=0.0,
+                extra={"reason": "previous_failure"},
+            )
+        else:
+            try:
+                artwork = await ctx.engine.generate_panel(blueprint, placement, references)
+            except ProviderError as exc:
+                if not (live_engine and ctx.settings.artwork_fallback == "procedural"):
+                    raise PipelineError("generating_artwork", exc.message) from exc
+                logger.warning(
+                    "Gemini artwork failed for %s; using procedural fallback: %s", panel, exc.message
+                )
+                fallback_engine = MockEngine(ctx.settings)
+                artwork = await fallback_engine.generate_panel(blueprint, placement, references)
+                artwork.usage = Usage(
+                    provider="procedural-fallback",
+                    model="procedural-patterns",
+                    operation=f"generate_artwork:{panel}",
+                    images=0,
+                    estimated_cost_usd=0.0,
+                    extra={"reason": exc.code},
+                )
+                artwork_mode = "procedural"
+                fallback_reason = exc.message[:300]
         artwork.usage.operation = f"generate_artwork:{panel}"
         await _record_usage(ctx, job, artwork.usage)
         try:
@@ -381,6 +415,8 @@ async def stage_artwork(ctx: AppContext, job_id: str) -> dict[str, Any]:
             ctx,
             job_id,
             artworkPanels=sorted(done),
+            artworkMode=artwork_mode,
+            artworkFallbackReason=fallback_reason,
             progress=STAGE_PROGRESS["generating_artwork"] + int(13 * (index + 1) / max(1, len(panels))),
             message=f"Generated {panel.replace('_', ' ')} artwork ({index + 1}/{len(panels)}).",
         )
@@ -388,7 +424,13 @@ async def stage_artwork(ctx: AppContext, job_id: str) -> dict[str, Any]:
     missing = [panel for panel in panels if panel not in done]
     if missing:
         raise PipelineError("generating_artwork", f"Artwork is missing for: {', '.join(missing)}.")
-    return {"panels": sorted(done)}
+    await _update(
+        ctx,
+        job_id,
+        artworkMode=artwork_mode,
+        artworkFallbackReason=fallback_reason,
+    )
+    return {"panels": sorted(done), "artworkMode": artwork_mode}
 
 
 # --------------------------------------------------------------------------- #
@@ -559,6 +601,11 @@ async def stage_upload(ctx: AppContext, job_id: str) -> dict[str, Any]:
         "conceptImageUrl": preview_url,
         "modelIsSample": False,
         "generationMode": "mock" if blueprint.mode == "mock" else "ai",
+        "artworkMode": (
+            "mock"
+            if blueprint.mode == "mock"
+            else ("procedural" if job.get("artworkMode") == "procedural" else "ai")
+        ),
         "contributingSketchIds": contributing_ids,
         "year": year,
         "status": "concept",

@@ -62,6 +62,7 @@ def live_settings(make_settings):
         ai_mode="live",
         gemini_api_key="test-key-not-real",
         gemini_max_retries=1,
+        gemini_fallback_text_model=None,
         gemini_text_input_usd_per_mtok=1.0,
         gemini_text_output_usd_per_mtok=2.0,
         gemini_image_usd_per_image=0.04,
@@ -81,9 +82,10 @@ async def test_analyse_sketch_builds_request_validates_and_overrides_ids(make_se
     result, usage = await engine.analyse_sketch(sketch)
 
     call = fake.models.calls[0]
-    assert call["model"] == "gemini-3.5-flash"
+    assert call["model"] == "gemini-3.5-flash-lite"
     assert call["config"].response_mime_type == "application/json"
-    assert call["config"].response_schema is not None
+    assert call["config"].response_json_schema is not None
+    assert call["config"].response_json_schema["type"] == "object"
     assert call["config"].system_instruction
     assert call["config"].temperature == 0.2
     assert len(call["contents"]) == 2
@@ -94,7 +96,7 @@ async def test_analyse_sketch_builds_request_validates_and_overrides_ids(make_se
     assert result.sketch_id == sketch.id
     assert result.contributor_id == sketch.contributor_id
     assert result.patterns_motifs == ["stripes", "chevron"]
-    assert usage.provider == "gemini" and usage.model == "gemini-3.5-flash"
+    assert usage.provider == "gemini" and usage.model == "gemini-3.5-flash-lite"
     assert usage.input_tokens == 1000 and usage.output_tokens == 500
     # 1000/1e6 * 1.0 + 500/1e6 * 2.0
     assert usage.estimated_cost_usd == pytest.approx(0.002)
@@ -142,8 +144,78 @@ async def test_structured_output_fails_after_retries(make_settings):
     engine = GeminiEngine(settings, client=fake)
     with pytest.raises(ProviderError) as excinfo:
         await engine.analyse_sketch(sketch)
-    assert excinfo.value.code == "ai_generation_failed"
+    assert excinfo.value.code == "ai_invalid_response"
     assert len(fake.models.calls) == 2
+
+
+async def test_provider_failure_is_reported_as_request_failure(make_settings):
+    settings = live_settings(make_settings)
+    fake = FakeClient([RuntimeError("upstream unavailable"), RuntimeError("upstream unavailable")])
+    engine = GeminiEngine(settings, client=fake)
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.analyse_sketch(_sketch(1))
+    assert excinfo.value.code == "ai_request_failed"
+    assert len(fake.models.calls) == 2
+
+
+async def test_missing_api_key_is_not_retried(make_settings):
+    settings = make_settings(ai_mode="live", gemini_api_key=None)
+    engine = GeminiEngine(settings)
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.analyse_sketch(_sketch(1))
+    assert excinfo.value.code == "missing_credentials"
+    assert "GEMINI_API_KEY" in excinfo.value.message
+
+
+async def test_fallback_model_is_used_after_transient_failures(make_settings):
+    settings = make_settings(
+        ai_mode="live",
+        gemini_api_key="test-key-not-real",
+        gemini_max_retries=1,
+        gemini_fallback_text_model="fallback-model",
+    )
+    sketch = _sketch(1)
+    fake = FakeClient(
+        [
+            RuntimeError("503 UNAVAILABLE high demand"),
+            RuntimeError("503 UNAVAILABLE high demand"),
+            text_response(_analysis(sketch).model_dump()),
+        ]
+    )
+    engine = GeminiEngine(settings, client=fake)
+    result, usage = await engine.analyse_sketch(sketch)
+    assert result.sketch_id == sketch.id
+    assert [call["model"] for call in fake.models.calls] == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "fallback-model",
+    ]
+    assert usage.model == "fallback-model"
+
+
+async def test_non_transient_request_error_is_not_retried(make_settings):
+    settings = live_settings(make_settings)
+    fake = FakeClient([RuntimeError("400 INVALID_ARGUMENT"), text_response(_analysis(_sketch(1)).model_dump())])
+    engine = GeminiEngine(settings, client=fake)
+    with pytest.raises(ProviderError) as excinfo:
+        await engine.analyse_sketch(_sketch(1))
+    assert excinfo.value.code == "ai_request_failed"
+    assert len(fake.models.calls) == 1
+
+
+async def test_thought_parts_are_ignored_in_structured_output(make_settings):
+    settings = live_settings(make_settings)
+    sketch = _sketch(1)
+    thought = SimpleNamespace(text="Let me think about this sketch.", thought=True, inline_data=None)
+    answer = SimpleNamespace(text=json.dumps(_analysis(sketch).model_dump()), thought=False, inline_data=None)
+    response = SimpleNamespace(
+        candidates=[SimpleNamespace(content=SimpleNamespace(parts=[thought, answer]))],
+        usage_metadata=None,
+    )
+    fake = FakeClient([response])
+    engine = GeminiEngine(settings, client=fake)
+    result, _ = await engine.analyse_sketch(sketch)
+    assert result.sketch_id == sketch.id
 
 
 async def test_structured_output_handles_provider_exception_then_success(make_settings):

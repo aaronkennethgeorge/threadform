@@ -439,7 +439,11 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
           {job.status === "completed" && job.garmentId ? (
             <div className="mt-6 border border-citron/40 bg-citron/[0.04] p-5 md:p-6">
               <p className="eyebrow text-citron">
-                {job.blueprint?.mode === "mock" ? "Completed · mock pipeline (no AI)" : "Completed · AI generated"}
+                {job.blueprint?.mode === "mock"
+                  ? "Completed · mock pipeline (no AI)"
+                  : job.artworkMode === "procedural"
+                    ? "Completed · AI design · procedural artwork"
+                    : "Completed · AI generated"}
               </p>
               <h3 className="display mt-2 text-3xl text-bone md:text-4xl">
                 {job.blueprint?.garment_name ?? "New garment"} <span className="italic text-bone-dim">is in the studio.</span>
@@ -452,6 +456,13 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
                     </li>
                   ))}
                 </ul>
+              ) : null}
+              {job.blueprint?.mode !== "mock" && job.artworkMode === "procedural" ? (
+                <p className="mt-3 text-xs leading-relaxed text-bone-dim">
+                  Gemini read the sketches and designed this garment from your direction. The image model was unavailable,
+                  so the panel artwork uses the local procedural fallback (no AI image generation). Blender built the 3D
+                  preview from that artwork.
+                </p>
               ) : null}
               {typeof job.estimatedCostUsd === "number" && job.estimatedCostUsd > 0 ? (
                 <p className="mt-3 font-mono text-[10px] uppercase tracking-[0.14em] text-bone-faint">

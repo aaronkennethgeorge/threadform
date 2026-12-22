@@ -47,7 +47,9 @@ export async function FeaturedCreations() {
                       ? "Sample visual"
                       : garment.generationMode === "mock"
                         ? "Mock pipeline · no AI"
-                        : "AI-generated concept"}
+                        : garment.artworkMode === "procedural"
+                          ? "AI design · procedural artwork"
+                          : "AI-generated concept"}
                   </span>
                 </div>
 
@@ -97,7 +99,9 @@ export async function FeaturedCreations() {
                       ? "3D preview uses the sample GLB"
                       : garment.generationMode === "mock"
                         ? "Blender template preview · mock pipeline"
-                        : "Blender template preview · AI artwork"}
+                        : garment.artworkMode === "procedural"
+                          ? "Blender template preview · AI design, procedural artwork"
+                          : "Blender template preview · AI artwork"}
                   </p>
                 </div>
               </article>

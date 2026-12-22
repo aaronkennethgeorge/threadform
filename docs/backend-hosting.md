@@ -104,7 +104,9 @@ Values you must change:
 | `PUBLIC_BASE_URL` | `https://api.example.com` | Public HTTPS URL of the API, no trailing slash. Used in media URLs. |
 | `CORS_ORIGINS` | `https://threadform-csyrcz.freebuff.site,https://threadform-csyrcz-preview.freebuff.site` | Browser origins allowed to call the API. Add any other frontend domain. No trailing slash. |
 | `BLENDER_BIN` | `/opt/blender/blender` | Path to Blender 4.x from step 2. |
-| `GEMINI_API_KEY` | `...` | Leave empty for mock mode. Set it for live AI. |
+| `GEMINI_API_KEY` | `...` | Leave empty for mock mode. Set it for live AI. Server-side only; never put it in the frontend. |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Primary text/vision model for sketch analysis and garment design. `GEMINI_FALLBACK_TEXT_MODEL` (`gemini-4-hydrogen`) is tried once if the primary fails after retries. |
+| `ARTWORK_FALLBACK` | `procedural` | When the Gemini image model fails (for example free-tier quota 0), panel artwork uses local procedural textures and the garment is labelled "AI design · procedural artwork". Set `fail` to stop the job instead. |
 | `AI_MODE` | `auto` | `auto`: live when the key is set, mock otherwise. `live`: startup fails without the key. `mock`: never call paid APIs. |
 | `ENVIRONMENT` | `development` | Change to `production` **only** when Supabase is configured. In `production` the app refuses to start without `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. |
 
@@ -248,7 +250,10 @@ another frontend domain, add it there too and restart the API.
 3. Press **Start fusion**. The panel shows each stage: analysing, designing, generating artwork, processing 3D,
    uploading, completed.
 4. When it completes, press **Open in the 3D studio**. The generated GLB loads from the backend.
-   - In mock mode the labels say mock; in live mode they say AI generated.
+   - In mock mode the labels say mock. In live mode they say AI generated. If the image model was unavailable
+     and procedural artwork was used, they say "AI design · procedural artwork".
+   - If the Gemini image model returns `429` with `limit: 0`, enable billing/quota for the image model on your
+     Google AI Studio project, or keep `ARTWORK_FALLBACK=procedural`.
    - A job is marked completed only when the GLB passed validation and was stored. If Blender fails, the job is
      marked failed and shows the error.
 
@@ -308,7 +313,8 @@ Supabase first.
 | Startup error: `AI_MODE=live requires GEMINI_API_KEY` | `AI_MODE=live` with no key | Add the key, or use `AI_MODE=auto` or `mock`. |
 | Job fails at `processing_3d`: Blender not found | Wrong `BLENDER_BIN` | Set it to the real binary (`/opt/blender/blender`) and test `--version`. |
 | Job fails at `processing_3d`: Blender timed out | Server too slow or overloaded | Raise `BLENDER_TIMEOUT_SECONDS`, use a faster CPU, or wait for other jobs to finish. |
-| Job fails at `generating_artwork` in live mode | Gemini key, quota or model name problem | Read the job error and the logs; check the Gemini key and model names. |
+| Job fails at `generating_artwork` in live mode | Gemini key, quota, model name problem, or `ARTWORK_FALLBACK=fail` | Read the job error and the logs; check the Gemini key and model names. Use `ARTWORK_FALLBACK=procedural`, or enable image-model quota. |
+| Garment says "AI design · procedural artwork" | The Gemini image model failed (often free-tier quota 0) | This is expected without image-model quota. Enable billing for the image model to get AI artwork. |
 | Certificate not issued | DNS not pointing at the server, or ports 80/443 closed | Fix DNS/firewall, then `sudo systemctl restart caddy` and check `journalctl -u caddy`. |
 | Upload returns 413 | Proxy body limit too small | Keep the 8 MB proxy limit shown in the Caddyfile / nginx example. |
 

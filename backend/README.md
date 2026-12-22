@@ -9,7 +9,7 @@ and reports progress. It is a **prototype**: 3D output is a stylised template pr
 | Mode | Trigger | Behaviour |
 | --- | --- | --- |
 | Mock (default) | no `GEMINI_API_KEY` (or `AI_MODE=mock`) | Full workflow locally, **no paid API calls**; readings/artwork are deterministic mock rules and labelled `mock`. Blender still builds a real GLB. |
-| Live | `GEMINI_API_KEY` set (or `AI_MODE=live`) | Gemini vision/reasoning with structured JSON output and Gemini image generation for panel artwork. |
+| Live | `GEMINI_API_KEY` set (or `AI_MODE=live`) | Gemini vision/reasoning with structured JSON output, plus Gemini image generation for panel artwork. If the image model is unavailable, `ARTWORK_FALLBACK=procedural` (default) uses local procedural textures and labels the garment `artworkMode: procedural` ("AI design · procedural artwork"); `ARTWORK_FALLBACK=fail` stops the job instead. |
 | Storage | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set | Supabase Postgres, Storage and Auth token verification. Otherwise SQLite + local media in `backend/.local/`. |
 | Queue | `INNGEST_EVENT_KEY`/`INNGEST_SIGNING_KEY` or `INNGEST_DEV=true` | Inngest functions. Otherwise an in-process background task runner. |
 
@@ -35,9 +35,9 @@ BLENDER_BIN=blender .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 THREADFORM_TEST_BLENDER=/path/to/blender .venv/bin/python -m pytest -q
 ```
 
-28 tests cover API validation, upload checks, 3–5 sketch rule, limits, duplicate prevention, pipeline stages,
-failure handling (job never completed when GLB fails), Gemini engine request/validation logic with a fake client,
-GLB validation and the full workflow with real headless Blender.
+The pytest suite covers API validation, upload checks, 3–5 sketch rule, limits, duplicate prevention, pipeline
+stages, failure handling (job never completed when GLB fails), Gemini engine request/validation/retry/fallback
+logic with a fake client, GLB validation and the full workflow with real headless Blender.
 
 ## Layout
 
@@ -110,6 +110,9 @@ server-side only.
 
 - Verified locally: mock pipeline, SQLite/local storage, in-process runner, upload validation, limits, dedupe,
   real headless Blender template build/artwork/GLB export, browser end-to-end fusion and viewer load.
-- Verified with a fake SDK client only: Gemini live request/response handling, structured output and image output paths.
-- Not verified against real services (no credentials in the build environment): Gemini live calls, Supabase
-  repository/migration/RLS/storage, Inngest cloud and dev server.
+- Verified against the real Gemini API (December 2026): sketch vision analysis, prompt-guided structured garment
+design (`SketchAnalysis` and `FusionDesign` JSON Schema), retries, fallback model, and a full fusion job through
+Blender to a downloadable GLB. Default text model: `gemini-3.5-flash-lite`, fallback `gemini-4-hydrogen`.
+- Not verified with a real AI image: the test key has free-tier quota 0 for every Gemini image model. Live jobs
+therefore used the procedural artwork fallback and were labelled `artworkMode: procedural`.
+- Not verified against real services: Supabase repository/migration/RLS/storage, Inngest cloud and dev server.

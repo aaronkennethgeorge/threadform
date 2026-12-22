@@ -11,6 +11,10 @@ existing Next.js / React Three Fiber studio shows the GLB.
 > - The backend runs in **mock mode** by default (no paid API calls). Mock output is stored and shown as
 >   **mock**, never as AI-generated.
 > - The backend runs in **live AI mode** only when `GEMINI_API_KEY` is set (or `AI_MODE=live`).
+> - In live mode Gemini reads each sketch and designs the garment. If the Gemini image model is not available
+>   (for example, free-tier quota 0), panel artwork falls back to local procedural textures and the result is
+>   labelled **"AI design · procedural artwork"**, never "AI-generated artwork". Set `ARTWORK_FALLBACK=fail` to
+>   disable this fallback.
 > - A job is marked `completed` only after artwork, Blender GLB, validation, upload and database writes
 >   all succeed. Any failure marks the job `failed` and stores the stage and error.
 > - 3D output is a **template-based stylised preview** (T-shirt, hoodie, jacket), not a manufacturing-ready garment.
@@ -31,7 +35,7 @@ threadform/
 │   ├── assets/templates/                           # UV-mapped tshirt / hoodie / jacket GLB templates (built by Blender)
 │   ├── assets/seed/                                # seed sketches, stills and sample GLB (copies of public assets)
 │   ├── supabase/migrations/0001_init.sql           # tables, indexes, RLS, storage buckets
-│   ├── tests/                                      # 28 pytest tests
+│   ├── tests/                                      # pytest suite (API, pipeline, Gemini engine, GLB, full Blender run)
 │   ├── requirements.txt / requirements-dev.txt / pytest.ini / .env.example
 │   └── README.md                                   # backend guide
 └── next.config.ts / package.json / .env.example / .gitignore
@@ -116,7 +120,7 @@ Backend (full annotated list in `backend/.env.example`):
 | --- | --- |
 | Server | `ENVIRONMENT`, `PUBLIC_BASE_URL`, `CORS_ORIGINS` |
 | AI mode | `AI_MODE` (`auto` / `mock` / `live`), `IMAGE_PROVIDER` (`gemini`) |
-| Gemini | `GEMINI_API_KEY`, `GEMINI_TEXT_MODEL`, `GEMINI_IMAGE_MODEL`, `GEMINI_MAX_RETRIES`, `GEMINI_TIMEOUT_SECONDS` |
+| Gemini | `GEMINI_API_KEY` (server only), `GEMINI_TEXT_MODEL`, `GEMINI_FALLBACK_TEXT_MODEL`, `GEMINI_IMAGE_MODEL`, `GEMINI_MAX_RETRIES`, `GEMINI_TIMEOUT_SECONDS`, `GEMINI_THINKING_LEVEL`, `ARTWORK_FALLBACK` (`procedural` or `fail`) |
 | Supabase | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET_SKETCHES`, `SUPABASE_STORAGE_BUCKET_GARMENTS` |
 | Auth | `REQUIRE_AUTH` |
 | Inngest | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, `INNGEST_DEV` |
@@ -149,8 +153,10 @@ Inngest function / in-process runner: run_fusion_job
 
 - Progress (stage, %, message), errors, blueprint, analyses, mode and estimated cost are saved and returned by `GET /jobs/:id`.
 - Engines are behind `app/engines/base.py`; `GEMINI_API_KEY` selects `GeminiEngine`, otherwise `MockEngine`.
-  Gemini calls use the official SDK with Pydantic `response_schema` JSON output and `response_modalities=["IMAGE"]`
-  for image output, with retries and validation. A different image provider can be added behind the same boundary.
+  Gemini calls use the official SDK with JSON Schema structured output (`response_json_schema`), validated again
+  by Pydantic, and `response_modalities=["IMAGE"]` for image output, with retries, a fallback text model and
+  validation. If the image model is unavailable, `ARTWORK_FALLBACK=procedural` draws panel textures locally and
+  labels the garment `artworkMode: procedural`; `fail` stops the job with the provider error instead.
 - AI usage (tokens, images) is recorded in `ai_usage`; cost is an estimate only and is 0 unless unit prices are set.
 
 ### Security and limits
@@ -225,7 +231,9 @@ Frontend-only mock behaviour remains available when `NEXT_PUBLIC_API_BASE_URL` i
 
 | Check | Result |
 | --- | --- |
-| Backend `pytest -q` (28 tests: API, limits, dedupe, uploads, pipeline, failure handling, fake-Gemini engine, GLB validation, full workflow with real headless Blender) | **28 passed** |
+| Backend `pytest -q` (API, limits, dedupe, uploads, pipeline, failure handling, fake-Gemini engine, GLB validation, full workflow with real headless Blender) | **33 passed** |
+| Real Gemini live pipeline (free-tier key, local backend and public tunnel): 3 sketch uploads → Gemini vision sketch analysis → fusion with prompt → validated `Urban Botanical Hooded Jacket` blueprint (`mode: live`, provider `gemini`, model `gemini-3.5-flash-lite`) → procedural artwork fallback (image model returned `429` quota 0) → Blender GLB 242,856 bytes → download HTTP 200 with `glTF` magic | passes |
+| Public tunnel fusion (`threadform-csyrcz.freebuff.site` origin): job completed, GLB and preview images served from the tunnel, `generationMode: ai`, `artworkMode: procedural` | passes |
 | `npx tsc --noEmit` | passes |
 | `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1 npm run build` | passes (dynamic `/`, `/explore`, `/studio`) |
 | Browser run (headless Chromium, mock backend + Blender): studio fusion panel → job completed → "Open in the 3D studio" → generated hoodie GLB loaded (HTTP 200) and rendered in the existing R3F viewer with "MOCK PIPELINE · NO AI" badges; no console errors | passes — screenshots in `docs/backend-preview/studio-generated-garment.png`, `submit-stored.png` |
@@ -237,9 +245,12 @@ The four sketch templates render previews in 35–40 s each on the test machine 
 
 ## 10. Known limits and blockers
 
-- **No live credentials were available** in the build environment. Gemini live calls were verified only against a fake
-  SDK client (request shape, schema mode, image parts, validation, retries). Supabase repository, migration/RLS and
-  Inngest cloud/dev were not exercised against real services; the local SQLite + local media adapter was used instead.
+- **Gemini image generation is not verified with a real image.** The test key has free-tier quota 0 for every
+  image model (`429 RESOURCE_EXHAUSTED`, `limit: 0`). The real Gemini text/vision/structured-design path is verified.
+  Live runs still complete through `ARTWORK_FALLBACK=procedural` and are labelled "AI design · procedural artwork".
+  Enable image-model quota (billing) or set `ARTWORK_FALLBACK=fail` to test AI artwork exclusively.
+- **Supabase and Inngest were not exercised** against real services; the local SQLite + local media adapter and
+  in-process runner were used instead.
 - **Blender** must be installed (4.x). The prototype environment used a non-durable Blender 4.5 wrapper path, so
   `BLENDER_BIN` must point at a real binary in any other environment.
 - **Cost rates** default to 0; set the `GEMINI_*_USD_*` variables from your Gemini pricing tier for estimates.
@@ -257,10 +268,9 @@ The four sketch templates render previews in 35–40 s each on the test machine 
 
 - Source: https://github.com/aaronkennethgeorge/threadform (complete project)
 - Hosted frontend: https://threadform-csyrcz.freebuff.site (preview: https://threadform-csyrcz-preview.freebuff.site).
-  This hosting runs the Next.js frontend only. The FastAPI + Blender backend needs Python and Blender, so it runs
-  locally (or on a server); on the hosted site the fusion panel is off and says no backend is connected.
-- To host the backend on a server with Python and Blender and enable sketch fusion on the hosted site, follow
-  `docs/backend-hosting.md`. Config files are in `backend/deploy/` (env template, systemd unit, Caddyfile).
+  It is connected to the live FastAPI backend (Gemini in live mode) through a temporary Cloudflare tunnel.
+  The tunnel and backend run only while the workspace is alive. For permanent use, follow `docs/backend-hosting.md`.
+  Config files are in `backend/deploy/` (env template, systemd unit, Caddyfile).
 
 `.gitignore` excludes `node_modules`, `.next`, `backend/.venv`, `backend/.local`, caches and `.env` files, so none of
 them are in the repository.

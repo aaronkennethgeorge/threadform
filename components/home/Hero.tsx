@@ -32,7 +32,9 @@ export function Hero({ garment, sketchCount, conceptCount, aiStatus = null }: He
     ? "Live 3D · sample GLB asset"
     : garment?.generationMode === "mock"
       ? "Live 3D · mock pipeline (no AI)"
-      : "Live 3D · AI-generated concept";
+      : garment?.artworkMode === "procedural"
+        ? "Live 3D · AI design · procedural artwork"
+        : "Live 3D · AI-generated concept";
   const concepts = String(conceptCount ?? 3).padStart(2, "0");
 
   return (

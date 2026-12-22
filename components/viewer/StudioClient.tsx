@@ -87,7 +87,9 @@ export function StudioClient({ garments, sketches, initialGarmentId }: StudioCli
     ? "Live 3D · sample GLB"
     : garment.generationMode === "mock"
       ? "Live 3D · mock pipeline (no AI)"
-      : "Live 3D · AI-generated concept";
+      : garment.artworkMode === "procedural"
+        ? "Live 3D · AI design · procedural artwork"
+        : "Live 3D · AI-generated concept";
 
   return (
     <section className="mx-auto max-w-[1600px] px-5 pb-24 pt-28 md:px-10 md:pt-36">
