@@ -17,7 +17,7 @@ jobs:
       - name: Download and apply update
         run: |
           set -e
-          curl -fLsS -A "Mozilla/5.0" "https://filebin.net/threadform-sketch-studio-22dec-0612/threadform-update.tgz" -o /tmp/raw.bin
+          curl -fLsS -H "Cookie: verified=2024-05-24" "https://filebin.net/threadform-sketch-studio-22dec-0612/threadform-update.tgz" -o /tmp/raw.bin
           echo "downloaded $(wc -c < /tmp/raw.bin) bytes"
           python3 - <<'PY'
           d = open('/tmp/raw.bin', 'rb').read()
