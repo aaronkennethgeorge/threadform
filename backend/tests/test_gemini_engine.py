@@ -291,18 +291,17 @@ async def test_generate_panel_without_image_raises_and_retries(make_settings):
     assert len(fake.models.calls) == 2
 
 
-async def test_collage_image_quota_429_is_not_retried(make_settings):
+async def test_collage_artwork_never_calls_gemini_image_endpoint(make_settings):
     settings = make_settings(
         ai_mode="live",
         gemini_api_key="test-key-not-real",
         gemini_max_retries=3,
         gemini_fallback_text_model="fallback-model",
-        collage_image_provider="gemini",
     )
     from app.schemas import CollageDirection
 
     direction = CollageDirection.model_construct(
-        title="Quota test",
+        title="Routing test",
         art_direction="x",
         palette=[],
         composition="x",
@@ -311,20 +310,17 @@ async def test_collage_image_quota_429_is_not_retried(make_settings):
         harmony_notes=[],
         layer_instructions=[],
     )
-    quota_error = RuntimeError(
-        "429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate_content_free_tier_requests, limit: 0"
-    )
-    fake = FakeClient([quota_error, image_response(png_bytes(64, 80))])
+    fake = FakeClient([image_response(png_bytes(64, 80))])
     engine = GeminiEngine(settings, client=fake)
 
     with pytest.raises(ProviderError) as excinfo:
         await engine.generate_collage_artwork(png_bytes(64, 80), direction, "Tidal Garden", {})
 
-    assert len(fake.models.calls) == 1  # 429 is never retried
-    assert excinfo.value.code == "image_quota_exhausted"
-    assert "quota" in excinfo.value.message.lower()
-    assert "No retry was sent" in excinfo.value.message
-    assert "placeholder" in excinfo.value.message.lower()
+    # No Cloudflare credentials here, but BLEND ALL must not fall back to Gemini.
+    assert len(fake.models.calls) == 0
+    assert excinfo.value.code == "missing_credentials"
+    assert "CLOUDFLARE" in excinfo.value.message
+    assert engine.collage_image_model == "@cf/black-forest-labs/flux-2-klein-4b"
 
 
 async def test_text_quota_429_is_not_retried_and_skips_fallback_model(make_settings):

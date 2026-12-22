@@ -21,7 +21,6 @@ def cloudflare_settings(make_settings):
         gemini_api_key="test-key-not-real",
         cloudflare_account_id="acct-test-123",
         cloudflare_api_token="cf-token-not-real",
-        collage_image_provider="auto",
     )
 
 
@@ -103,6 +102,7 @@ async def test_cloudflare_returns_real_image_from_multipart_request(make_setting
 
 async def test_gemini_engine_uses_cloudflare_only_for_collage_image(make_settings, monkeypatch):
     settings = cloudflare_settings(make_settings)
+    assert settings.collage_image_provider == "cloudflare"
     assert settings.collage_image_backend == "cloudflare"
 
     captured: dict[str, object] = {}
@@ -131,20 +131,26 @@ async def test_gemini_engine_uses_cloudflare_only_for_collage_image(make_setting
 
     class ShouldNotCall:
         def generate_content(self, **kwargs):  # pragma: no cover - must not be used
-            raise AssertionError("Gemini image endpoint must not be called when Cloudflare is selected")
+            raise AssertionError("Gemini image endpoint must never be called by BLEND ALL")
 
     engine = GeminiEngine(settings, client=type("Client", (), {"models": ShouldNotCall()})())
     canvas = png_bytes(64, 80)
     artwork = await engine.generate_collage_artwork(canvas, direction(), "Tidal Garden", {})
 
     assert captured["canvas"] == canvas
-    assert "input" in str(captured["prompt"]).lower() or "combined canvas" in str(captured["prompt"]).lower()
+    prompt = str(captured["prompt"])
+    assert "Tidal Garden" in prompt
+    assert "Soft overlapping shapes." in prompt  # Gemini art direction is sent to Cloudflare
+    assert "COMPLETE combined canvas" in prompt
+    assert "2D abstract textile" in prompt
     assert artwork.usage.provider == "cloudflare"
     assert engine.collage_image_model == "@cf/black-forest-labs/flux-2-klein-4b"
 
 
-async def test_cloudflare_missing_credentials_is_clear(make_settings):
-    settings = make_settings(ai_mode="live", gemini_api_key="test-key-not-real", collage_image_provider="cloudflare")
+async def test_cloudflare_is_default_and_missing_credentials_never_calls_gemini(make_settings):
+    settings = make_settings(ai_mode="live", gemini_api_key="test-key-not-real")
+    assert settings.collage_image_provider == "cloudflare"
+    assert settings.collage_image_backend == "cloudflare"
     with pytest.raises(ProviderError) as excinfo:
         await generate_cloudflare_collage_artwork(
             settings, prompt="x", combined_canvas=png_bytes(16, 20)

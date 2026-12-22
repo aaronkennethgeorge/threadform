@@ -149,11 +149,9 @@ class GeminiEngine:
         self._client = client
         self.text_model = settings.gemini_text_model
         self.image_model = settings.gemini_image_model
-        self.collage_image_model = (
-            settings.cloudflare_image_model
-            if settings.collage_image_backend == "cloudflare"
-            else self.image_model
-        )
+        # Collaborative BLEND ALL always uses Cloudflare Workers AI FLUX for
+        # the final image. self.image_model stays for the solo garment studio.
+        self.collage_image_model = settings.cloudflare_image_model
 
     # ----------------------------------------------------------- internals
     def _client_or_raise(self) -> Any:
@@ -355,112 +353,31 @@ class GeminiEngine:
         theme: str | None,
         controls: dict,
     ) -> PanelArtwork:
-        """Send the COMPLETE combined canvas to Gemini and return premium textile art.
+        """Create premium textile art with Cloudflare FLUX from the complete canvas.
 
-        There is no procedural or mock fallback here: if Gemini fails, the
-        caller receives a ProviderError with the API message.
+        Gemini already analysed the canvas and produced the structured art
+        direction. This method sends that direction and the complete combined
+        canvas to Cloudflare Workers AI FLUX. It never calls Gemini's
+        image-generation endpoint. There is no procedural or mock fallback:
+        failures raise ProviderError with the provider message.
         """
-        from google.genai import types
-
         prompt = build_collage_artwork_prompt(direction.model_dump(), theme, controls)
         instruction = (
             f"{COLLAGE_ARTWORK_SYSTEM_INSTRUCTION}\n\n{prompt}\n"
-            "The attached image is the COMPLETE combined canvas made by the participants. "
-            "Use it as the source of their ideas and marks, then create the finished artwork."
+            "Image 1 is the COMPLETE combined canvas made by the participants. "
+            "Use every participant's marks and ideas as the source, follow the art direction above, "
+            "and return one finished, high-quality, visually stunning 2D abstract textile composition "
+            "in a portrait 4:5 frame. Flat artwork only: no garment, clothing, person, mannequin, "
+            "hanger, product mockup, 3D model, frame, border, text, logo or watermark."
         )
-
-        # Free alternative for the final image: Cloudflare Workers AI image edit.
-        # Gemini still did the analysis above; the complete canvas is the input image.
-        if self._settings.collage_image_backend == "cloudflare":
-            artwork = await generate_cloudflare_collage_artwork(
-                self._settings,
-                prompt=(
-                    f"{instruction}\n"
-                    "Image 1 is the complete combined canvas. Transform it into one finished, "
-                    "portrait 4:5 2D abstract textile artwork. Do not draw clothing or a person."
-                ),
-                combined_canvas=combined_canvas,
-            )
-            artwork.usage.operation = "generate_collage_artwork"
-            logger.info("Collaborative artwork generated with Cloudflare %s", artwork.usage.model)
-            return artwork
-
-        contents: list[Any] = [
-            types.Part.from_text(text=instruction),
-            types.Part.from_bytes(data=combined_canvas, mime_type="image/png"),
-        ]
-        config = types.GenerateContentConfig(
-            response_modalities=["IMAGE"],
-            image_config=types.ImageConfig(aspect_ratio="4:5", image_size="2K"),
+        artwork = await generate_cloudflare_collage_artwork(
+            self._settings,
+            prompt=instruction,
+            combined_canvas=combined_canvas,
         )
-        last_error = "no image was returned"
-        last_code = "collage_generation_failed"
-        quota_exhausted = False
-        for attempt in range(self._settings.gemini_max_retries + 1):
-            if attempt:
-                await asyncio.sleep(min(2 * attempt, 8))
-            try:
-                response = await self._generate(
-                    model=self.image_model, contents=contents, config=config
-                )
-            except ProviderError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                last_error = str(exc)[:400]
-                logger.warning(
-                    "Gemini collage artwork request failed on attempt %s/%s: %s",
-                    attempt + 1,
-                    self._settings.gemini_max_retries + 1,
-                    last_error,
-                )
-                if is_quota_or_rate_limit(exc):
-                    # 429/quota: stop at once. No second request.
-                    quota_exhausted = True
-                    break
-                error_text = last_error.lower()
-                if any(marker in error_text for marker in ("401", "403", "api key", "permission")):
-                    last_code = "gemini_api_error"
-                    break
-                if not _is_transient_error(exc):
-                    break
-                continue
-            try:
-                images = _extract_images(response)
-                if not images:
-                    text = _extract_text(response).strip()
-                    raise ValueError(
-                        "Gemini returned no image" + (f" (text: {text[:200]})" if text else "")
-                    )
-                data, mime = images[0]
-                with Image.open(io.BytesIO(data)) as image:
-                    image.verify()
-                input_tokens, output_tokens = _usage_from_response(response)
-                usage = Usage(
-                    provider=self.provider,
-                    model=self.image_model,
-                    operation="generate_collage_artwork",
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    images=1,
-                    estimated_cost_usd=self._image_cost(1),
-                )
-                return PanelArtwork(data=data, mime_type=mime, usage=usage)
-            except Exception as exc:  # noqa: BLE001
-                last_error = str(exc)[:400]
-                last_code = "gemini_api_error"
-                logger.warning(
-                    "Gemini collage artwork returned an invalid image on attempt %s/%s: %s",
-                    attempt + 1,
-                    self._settings.gemini_max_retries + 1,
-                    last_error,
-                )
-                continue
-        if quota_exhausted:
-            raise ProviderError(GEMINI_IMAGE_QUOTA_MESSAGE, code="image_quota_exhausted")
-        raise ProviderError(
-            f"Gemini could not create the textile artwork: {last_error}",
-            code=last_code,
-        )
+        artwork.usage.operation = "generate_collage_artwork"
+        logger.info("Collaborative artwork generated with Cloudflare %s", artwork.usage.model)
+        return artwork
 
     async def generate_panel(
         self,

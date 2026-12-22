@@ -1,66 +1,64 @@
-# Collaborative image generation: quota behaviour and free alternative
+# Collaborative image generation: Cloudflare FLUX workflow
 
-## What changed
+## Provider routing
 
-- **No automatic retry on 429/quota errors.** Gemini text/vision calls and image
-  calls stop after the first 429 (or quota/billing error). The fallback text
-  model is not called after a quota error.
-- **Clear error.** The session stores a short error and an error code such as
-  `image_quota_exhausted`. The studio shows “Image-generation quota reached” and
-  the display view shows “Image quota reached · canvas saved”.
-- **Canvas is saved first.** BLEND ALL flattens and stores the complete combined
-  canvas before any AI call. The Gemini art direction is saved after analysis.
-  If image generation fails, layers, the combined canvas and the art direction
-  stay on the session and are shown in the studio as **raw canvas**, clearly not
-  final AI artwork.
-- **Retry.** After quota resets, the button reads “Retry BLEND ALL”. No layers
-  need to be redrawn.
-- **No placeholder artwork.** Nothing is saved as `finalArtwork` unless the
-  image provider returned a real, readable image. Solo garment studio keeps its
-  existing labelled procedural fallback.
-- Projection mapping and the display view are unchanged apart from the shorter
-  quota message and retry link.
+BLEND ALL uses two providers with separate jobs:
 
-## Free image-generation alternative (December 2026)
+1. **Gemini text/vision** analyses the complete combined canvas and writes the
+   structured art direction (title, palette, composition, motifs, texture notes,
+   harmony notes and layer instructions).
+2. **Cloudflare Workers AI FLUX.2 [klein] 4B**
+   (`@cf/black-forest-labs/flux-2-klein-4b`) is the default and only provider
+   for the final collaborative image.
 
-**Chosen: Cloudflare Workers AI `@cf/black-forest-labs/flux-2-klein-4b` (FLUX.2 [klein] 4B).**
-It supports image-to-image editing, which the final textile step needs.
+The request to Cloudflare includes both:
 
-- Free plan: **10,000 Neurons per day**, resets at 00:00 UTC. Free Workers fail
-  with 429 after the daily limit.
-- Cost: about 5.37 Neurons per input 512×512 tile and 26.05 Neurons per output
-  512×512 tile. A 1024×1280 output uses about 130 output Neurons, so roughly
-  60–90 artworks per day depending on input size.
-- Input: multipart form with `prompt`, `width=1024`, `height=1280`, optional
-  `seed`, and the combined canvas as `input_image_0` (up to 4 input images).
-- Output: JSON with a base64 image, validated with Pillow before saving.
+- Gemini's full art direction and prompt, including the theme and blend controls.
+- The complete combined canvas as `input_image_0` (multipart PNG).
 
-Other options checked:
+BLEND ALL never calls Gemini's image-generation endpoint. The Gemini image
+model stays available only for the solo garment studio. No procedural or mock
+artwork is used for collaborative final artwork.
 
-| Option | Finding |
-| --- | --- |
-| Gemini image models | No free tier; test key returns 429 with quota 0. |
-| Hugging Face Inference Providers | Image-to-image works, but free credits are limited and not recurring. |
-| Pollinations | Free image models need a positive Quest/paid balance. |
-| Pixazo.ai | Paid credits or sponsored use; not a recurring free option. |
-| GrexLabs keyless API | Unverified trust; not chosen. |
+## Image behaviour
 
-## How to enable Cloudflare
+- The complete combined canvas and Gemini art direction are saved before the
+  Cloudflare call. If the call fails, the studio shows the raw saved canvas,
+  not fake artwork.
+- Cloudflare errors are shown clearly. HTTP 429/quota errors stop after one
+  request and never retry automatically. Use **Retry BLEND ALL** after the free
+  allowance resets.
+- A successful response is validated as a real image, normalised to the
+  print-ready 2400 × 3000 PNG and shown as a high-quality 2D abstract textile
+  composition with preview, fullscreen, projection display and PNG download.
 
-Gemini still needs `GEMINI_API_KEY` for text/vision analysis. Add these server
-variables to the backend:
+## Server configuration
+
+Gemini needs `GEMINI_API_KEY` for the analysis. Add these server-side values to
+the backend environment (never commit them, never expose them to the browser):
 
 ```text
-COLLAGE_IMAGE_PROVIDER=auto
+COLLAGE_IMAGE_PROVIDER=cloudflare
 CLOUDFLARE_ACCOUNT_ID=<your Cloudflare account id>
 CLOUDFLARE_API_TOKEN=<Workers AI token>
 CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-2-klein-4b
 CLOUDFLARE_TIMEOUT_SECONDS=120
 ```
 
-`auto` uses Cloudflare when both values are set, otherwise Gemini. To force a
-provider, use `gemini` or `cloudflare`. Solo studio and Gemini text analysis do
-not change.
+Create a Cloudflare API token with **Workers AI: Read/Edit** permission. The
+free plan includes 10,000 Neurons per day, reset at 00:00 UTC. A 1024×1280
+output uses roughly 130 output Neurons, so about 60–90 images per day are
+available depending on input size.
 
-If Cloudflare returns 429, THREADFORM also stops after one request and shows a
-clear allowance error with the saved raw canvas.
+## Errors
+
+| Situation | Result |
+| --- | --- |
+| Cloudflare credentials missing | Clear `missing_credentials` error; no Gemini image call; canvas saved. |
+| Cloudflare 429 / daily allowance used | `image_quota_exhausted`; one request only; canvas and art direction saved; Retry button shown. |
+| Cloudflare auth failure | `image_auth_failed`; canvas saved; check server credentials. |
+| Invalid or empty image response | `image_generation_failed`; no placeholder saved. |
+| Timeout or network error | Clear timeout/network error; canvas saved; retry available. |
+
+Projection mapping, the display view, collaborative drawing, blend controls and
+the solo studio keep their existing behaviour.

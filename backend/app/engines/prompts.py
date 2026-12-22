@@ -149,10 +149,11 @@ def build_collage_prompt(inputs: list[CollageInput], theme: str | None, controls
 
 def build_collage_artwork_prompt(direction: dict[str, Any], theme: str | None, controls: dict) -> str:
     return (
-        "Transform the attached COMPLETE combined participant canvas into a finished, premium 2D abstract textile artwork.\n"
+        "Transform the attached COMPLETE combined participant canvas into a finished, premium, visually stunning 2D abstract textile artwork.\n"
         "Preserve the participants' creative ideas and motifs from the attached canvas. Elevate the result with\n"
-        "sophisticated colour harmony, rich layered depth, tactile textile texture, continuous patterns, refined\n"
-        "symmetry and editorial composition. Add intricate professional finishing. Fill the whole frame edge to edge.\n"
+        "sophisticated colour harmony, rich layered depth, tactile woven textile texture, continuous patterns, refined\n"
+        "symmetry and gallery-level editorial composition. Add intricate professional finishing, crisp detail and\n"
+        "high-resolution print quality. Fill the whole portrait 4:5 frame edge to edge.\n"
         f"Theme or brief: {theme or 'open collaborative abstract textile artwork'}.\n"
         f"Blend controls: {json.dumps(controls, ensure_ascii=False)}.\n"
         f"Art direction to follow: {json.dumps(direction, ensure_ascii=False)}\n"

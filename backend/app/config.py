@@ -50,10 +50,11 @@ class Settings(BaseSettings):
     gemini_max_retries: int = 3
     gemini_timeout_seconds: int = 120
     # Image provider for the final collaborative 2D textile artwork only.
-    # Gemini still does all text/vision analysis. auto: use Cloudflare Workers
-    # AI when its free credentials are set, else Gemini. Gemini image models
-    # have no free tier, so Cloudflare is the free image alternative.
-    collage_image_provider: Literal["auto", "gemini", "cloudflare"] = "auto"
+    # Gemini still does all text/vision analysis and writes the art direction.
+    # Cloudflare Workers AI FLUX is the only final-image provider, so BLEND ALL
+    # never calls Gemini's image-generation endpoint. Gemini's image model is
+    # still used by the solo garment studio.
+    collage_image_provider: Literal["cloudflare"] = "cloudflare"
     cloudflare_account_id: str | None = None
     cloudflare_api_token: str | None = None
     cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
@@ -138,13 +139,9 @@ class Settings(BaseSettings):
         return bool((self.cloudflare_account_id or "").strip() and (self.cloudflare_api_token or "").strip())
 
     @property
-    def collage_image_backend(self) -> Literal["gemini", "cloudflare"]:
-        """Which provider makes the final collaborative textile artwork."""
-        if self.collage_image_provider == "cloudflare":
-            return "cloudflare"
-        if self.collage_image_provider == "gemini":
-            return "gemini"
-        return "cloudflare" if self.cloudflare_configured else "gemini"
+    def collage_image_backend(self) -> Literal["cloudflare"]:
+        """Final collaborative textile artwork always uses Cloudflare FLUX."""
+        return "cloudflare"
 
     @property
     def live_ai(self) -> bool:
