@@ -232,6 +232,8 @@ class GarmentBlueprint(BaseModel):
     garment_details: list[str]
     tags: list[str]
     subtitle: str
+    complementary_ideas: list[str] = Field(default_factory=list)
+    contrasting_elements: list[str] = Field(default_factory=list)
     mode: Literal["live", "mock"]
     provider: str
     model: str
@@ -265,6 +267,144 @@ class VoteRequest(BaseModel):
     def _safe_key(cls, value: str) -> str:
         if not re.match(r"^[A-Za-z0-9:_\-]{8,80}$", value):
             raise ValueError("voterKey must be 8-80 characters of letters, digits, ':', '_' or '-'")
+        return value
+
+
+# --------------------------------------------------------------------------- #
+# Collaborative fashion design sessions                                         #
+# --------------------------------------------------------------------------- #
+
+
+def _tidy_session_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = " ".join(value.split())
+    return cleaned or None
+
+
+class SessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str | None = Field(default=None, max_length=80)
+    brief: str | None = Field(default=None, max_length=600)
+    ownerName: str | None = Field(default=None, max_length=60)
+
+    @field_validator("title", "brief", "ownerName")
+    @classmethod
+    def _clean_optional(cls, value: str | None) -> str | None:
+        return _tidy_session_text(value)
+
+
+class SessionJoinRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(min_length=1, max_length=60)
+    code: str | None = Field(default=None, max_length=12)
+
+    @field_validator("name", "code")
+    @classmethod
+    def _clean_required(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("This field must not be empty.")
+        return cleaned
+
+
+class ContributionSetting(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=80)
+    opacity: int | None = Field(default=None, ge=0, le=100)
+    intensity: int | None = Field(default=None, ge=0, le=100)
+
+
+class SessionSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    intensity: int | None = Field(default=None, ge=0, le=100)
+    opacity: int | None = Field(default=None, ge=0, le=100)
+    composition: Literal["balanced", "layered", "bold", "airy"] | None = None
+    contributionSettings: list[ContributionSetting] = Field(default_factory=list, max_length=60)
+
+
+# --------------------------------------------------------------------------- #
+# Abstract collaborative collage: AI art direction                             #
+# --------------------------------------------------------------------------- #
+
+
+class CollagePaletteColour(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Short colour name, e.g. Terracotta.", max_length=40)
+    hex: str = Field(description="Hex colour like #b86a4b.")
+    role: str = Field(description="How the colour is used in the collage: ground, wash, accent, line, texture.", max_length=60)
+
+    @field_validator("hex")
+    @classmethod
+    def _valid_hex(cls, value: str) -> str:
+        if not HEX_RE.match(value):
+            raise ValueError("hex must look like #rrggbb")
+        return value.lower()
+
+    @field_validator("name", "role")
+    @classmethod
+    def _trim(cls, value: str) -> str:
+        return value.strip()[:60]
+
+
+class CollageLayerInstruction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contribution_id: str = Field(description="Exact contribution id from the input.")
+    role: str = Field(description="Role of this layer in the collage, e.g. hero motif, quiet texture, colour wash.", max_length=120)
+    scale: float = Field(description="Relative scale of the layer, about 0.5 to 1.8.", ge=0.4, le=2.0)
+    rotation: int = Field(description="Rotation in degrees, -45 to 45.", ge=-45, le=45)
+    offset_x: float = Field(description="Horizontal offset as a fraction of canvas width, -0.35 to 0.35.", ge=-0.35, le=0.35)
+    offset_y: float = Field(description="Vertical offset as a fraction of canvas height, -0.35 to 0.35.", ge=-0.35, le=0.35)
+    blend_mode: Literal["normal", "multiply", "screen", "overlay", "soft_light", "hard_light", "lighten", "darken"] = Field(
+        description="How this layer blends into the layers below it."
+    )
+    opacity: float = Field(description="Layer opacity, 0.2 to 1.", ge=0.15, le=1.0)
+    intensity: float = Field(description="Colour and contrast strength, 0.3 to 1.4.", ge=0.25, le=1.5)
+    notes: str = Field(description="Short art direction note for this contribution.", max_length=240)
+
+
+class CollageDirection(BaseModel):
+    """AI art direction for ONE abstract textile collage. Never a garment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(description="Artwork title, two to six words.", max_length=70)
+    art_direction: str = Field(description="Two or three sentences describing the final abstract textile artwork.", max_length=600)
+    palette: list[CollagePaletteColour] = Field(description="Three to five colours that harmonise the collage.")
+    composition: str = Field(description="How the layers are arranged across the canvas.", max_length=240)
+    motifs: list[str] = Field(description="Overlapping abstract motifs from the contributions.")
+    texture_notes: list[str] = Field(description="Textures and surface treatments to add.")
+    harmony_notes: list[str] = Field(description="How conflicts were resolved and how each input is preserved.")
+    layer_instructions: list[CollageLayerInstruction] = Field(description="Placement instruction for every contribution id exactly once.")
+
+    @field_validator("title", "art_direction", "composition")
+    @classmethod
+    def _trim_text(cls, value: str) -> str:
+        return " ".join(value.split())
+
+    @field_validator("motifs", "texture_notes", "harmony_notes")
+    @classmethod
+    def _tidy_lists(cls, value: list[str]) -> list[str]:
+        return _clean_list(value, limit=8)
+
+    @field_validator("palette")
+    @classmethod
+    def _palette_size(cls, value: list[CollagePaletteColour]) -> list[CollagePaletteColour]:
+        if not 3 <= len(value) <= 5:
+            raise ValueError("palette must contain 3 to 5 colours")
+        return value
+
+    @field_validator("layer_instructions")
+    @classmethod
+    def _instruction_size(cls, value: list[CollageLayerInstruction]) -> list[CollageLayerInstruction]:
+        if not 1 <= len(value) <= 60:
+            raise ValueError("layer_instructions must contain at least one entry")
         return value
 
 

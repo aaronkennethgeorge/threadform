@@ -1,0 +1,487 @@
+"""Collaborative abstract textile studio sessions.
+
+A session is ONE shared creative canvas. Every participant contributes
+transparent artwork layers (drawings, patterns, shapes, textures, colours).
+BLEND ALL flattens all layers into the complete shared canvas, sends that
+complete canvas to Gemini for art direction and final textile artwork, and
+stores the high-resolution result. There is NO procedural or mock fallback for
+the AI artwork: if Gemini is unavailable, the API error is reported clearly.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from app.auth import Actor
+from app.context import AppContext
+from app.engines.base import CollageInput, Usage
+from app.errors import ProviderError
+from app.schemas import CollageDirection, CollageLayerInstruction, CollagePaletteColour
+from app.services.collage import (
+    COMBINED_HEIGHT,
+    COMBINED_WIDTH,
+    flatten_shared_canvas,
+    normalise_final_artwork,
+)
+
+logger = logging.getLogger("threadform.collaboration")
+
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ONLINE_WINDOW_SECONDS = 28
+DEFAULT_SETTINGS = {"intensity": 65, "opacity": 80, "composition": "balanced"}
+MAX_CONTRIBUTIONS = 60
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def clean_text(value: str | None, max_len: int) -> str:
+    return " ".join((value or "").split())[:max_len]
+
+
+def normalise_code(value: str) -> str:
+    return "".join(ch for ch in (value or "").upper() if ch.isalnum())[:12]
+
+
+def public_participant_id(actor_key: str) -> str:
+    return hashlib.sha256(actor_key.encode("utf-8")).hexdigest()[:12]
+
+
+def _is_online(last_seen: str | None) -> bool:
+    if not last_seen:
+        return False
+    try:
+        seen = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (datetime.now(timezone.utc) - seen).total_seconds() <= ONLINE_WINDOW_SECONDS
+
+
+async def generate_session_code(ctx: AppContext) -> str:
+    for _ in range(24):
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        if await ctx.repo.get_session_by_code(code) is None:
+            return code
+    raise RuntimeError("Could not allocate a unique session code")
+
+
+def participant_entry(*, actor: Actor, name: str, contributor_id: str, role: str) -> dict[str, Any]:
+    timestamp = now_iso()
+    return {
+        "actorKey": actor.key,
+        "id": public_participant_id(actor.key),
+        "name": clean_text(name, 60) or actor.display_name or "Guest artist",
+        "contributorId": contributor_id,
+        "role": role,
+        "joinedAt": timestamp,
+        "lastSeenAt": timestamp,
+    }
+
+
+def find_participant(session: dict[str, Any], actor: Actor) -> dict[str, Any] | None:
+    for participant in session.get("participants") or []:
+        if participant.get("actorKey") == actor.key:
+            return participant
+    return None
+
+
+def _public_contribution(item: dict[str, Any], actor_key: str | None, index: int) -> dict[str, Any]:
+    return {
+        "id": item["id"],
+        "number": index + 1,
+        "participantId": item.get("participantId") or "",
+        "participantName": item.get("participantName") or "Guest artist",
+        "imageUrl": item.get("imageUrl") or "",
+        "width": int(item.get("width") or 0),
+        "height": int(item.get("height") or 0),
+        "note": item.get("note") or "",
+        "opacity": int(item.get("opacity") if item.get("opacity") is not None else 100),
+        "intensity": int(item.get("intensity") if item.get("intensity") is not None else 100),
+        "createdAt": item.get("createdAt") or "",
+        "isMe": bool(actor_key and item.get("actorKey") == actor_key),
+    }
+
+
+def _public_final(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "url": raw.get("url") or "",
+        "width": raw.get("width") or 0,
+        "height": raw.get("height") or 0,
+        "mimeType": raw.get("mimeType") or "image/png",
+        "fileSize": raw.get("fileSize") or 0,
+        "createdAt": raw.get("createdAt"),
+        "version": raw.get("version") or 1,
+        "harmonisationMode": raw.get("harmonisationMode") or "gemini",
+        "engineMode": raw.get("engineMode") or "live",
+        "model": raw.get("model") or "",
+        "title": raw.get("title") or "",
+        "artDirection": raw.get("artDirection") or "",
+        "harmonisationError": raw.get("harmonisationError"),
+    }
+
+
+def session_public(session: dict[str, Any], actor: Actor | None = None) -> dict[str, Any]:
+    actor_key = actor.key if actor is not None else None
+    contributions_raw = list(session.get("contributions") or [])
+    counts: dict[str, int] = {}
+    for item in contributions_raw:
+        key = item.get("actorKey") or ""
+        counts[key] = counts.get(key, 0) + 1
+
+    participants: list[dict[str, Any]] = []
+    me: dict[str, Any] | None = None
+    for item in session.get("participants") or []:
+        submitted = counts.get(item.get("actorKey") or "", 0)
+        is_me = bool(actor_key and item.get("actorKey") == actor_key)
+        public = {
+            "id": item.get("id") or public_participant_id(item.get("actorKey") or ""),
+            "name": item.get("name") or "Guest artist",
+            "role": item.get("role") or "participant",
+            "isOwner": item.get("role") == "owner",
+            "isMe": is_me,
+            "joinedAt": item.get("joinedAt"),
+            "lastSeenAt": item.get("lastSeenAt"),
+            "online": _is_online(item.get("lastSeenAt")),
+            "contributionCount": submitted,
+            "status": "contributed" if submitted > 0 else "not_contributed",
+            "submissionStatus": "submitted" if submitted > 0 else "not_submitted",
+        }
+        participants.append(public)
+        if is_me:
+            me = public
+
+    contributions = [
+        _public_contribution(item, actor_key, index) for index, item in enumerate(contributions_raw)
+    ]
+    final_public = _public_final(session.get("finalArtwork"))
+    combined_raw = session.get("combinedCanvas")
+    combined_public = None
+    if isinstance(combined_raw, dict):
+        combined_public = {
+            "url": combined_raw.get("url") or "",
+            "width": combined_raw.get("width") or COMBINED_WIDTH,
+            "height": combined_raw.get("height") or COMBINED_HEIGHT,
+            "createdAt": combined_raw.get("createdAt"),
+            "version": combined_raw.get("version") or 1,
+        }
+    history = []
+    for entry in session.get("artworkHistory") or []:
+        if isinstance(entry, dict):
+            history.append(
+                {
+                    "version": entry.get("version"),
+                    "title": entry.get("title") or "",
+                    "imageUrl": entry.get("imageUrl") or "",
+                    "width": entry.get("width") or 0,
+                    "height": entry.get("height") or 0,
+                    "createdAt": entry.get("createdAt"),
+                    "harmonisationMode": entry.get("harmonisationMode") or "gemini",
+                }
+            )
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update(session.get("blendSettings") or {})
+
+    return {
+        "code": session["code"],
+        "title": session.get("title") or "Untitled textile artwork",
+        "brief": session.get("brief") or "",
+        "ownerName": session.get("ownerName") or "Session owner",
+        "status": session.get("status") or "collecting",
+        "mode": session.get("mode") or "mock",
+        "isOwner": bool(actor_key and session.get("ownerKey") == actor_key),
+        "isParticipant": me is not None,
+        "me": me,
+        "participants": participants,
+        "contributions": contributions,
+        "contributionCount": len(contributions),
+        "blendSettings": settings,
+        "blendStage": session.get("blendStage"),
+        "blendError": session.get("blendError"),
+        "blendVersion": int(session.get("blendVersion") or 0),
+        "artworkStale": bool(session.get("artworkStale")),
+        "blendedContributionIds": session.get("blendedContributionIds") or [],
+        "combinedCanvas": combined_public,
+        "finalArtwork": final_public,
+        "harmonisation": session.get("harmonisation") or None,
+        "artworkHistory": history,
+        "createdAt": session.get("createdAt"),
+        "updatedAt": session.get("updatedAt"),
+    }
+
+
+def session_preview(session: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "code": session["code"],
+        "title": session.get("title") or "Untitled textile artwork",
+        "brief": session.get("brief") or "",
+        "ownerName": session.get("ownerName") or "Session owner",
+        "status": session.get("status") or "collecting",
+        "participantCount": len(session.get("participants") or []),
+        "contributionCount": len(session.get("contributions") or []),
+        "hasFinalArtwork": bool(session.get("finalArtwork")),
+        "mode": session.get("mode") or "mock",
+    }
+
+
+def _sanitise_direction(direction: CollageDirection, inputs: list[CollageInput]) -> CollageDirection:
+    by_id: dict[str, CollageLayerInstruction] = {}
+    for instruction in direction.layer_instructions:
+        by_id.setdefault(instruction.contribution_id, instruction)
+    modes = ["multiply", "screen", "overlay", "soft_light", "normal"]
+    ordered: list[CollageLayerInstruction] = []
+    for index, item in enumerate(inputs):
+        existing = by_id.get(item.id)
+        if existing is None:
+            existing = CollageLayerInstruction(
+                contribution_id=item.id,
+                role="complete combined canvas",
+                scale=1.0,
+                rotation=0,
+                offset_x=0.0,
+                offset_y=0.0,
+                blend_mode=modes[index % len(modes)],
+                opacity=0.9,
+                intensity=1.0,
+                notes="Complete canvas containing every participant layer.",
+            )
+        data = existing.model_dump()
+        data.update(
+            {
+                "contribution_id": item.id,
+                "scale": max(0.4, min(2.0, float(data.get("scale", 1.0)))),
+                "rotation": max(-45, min(45, int(data.get("rotation", 0)))),
+                "offset_x": max(-0.35, min(0.35, float(data.get("offset_x", 0.0)))),
+                "offset_y": max(-0.35, min(0.35, float(data.get("offset_y", 0.0)))),
+                "opacity": max(0.15, min(1.0, float(data.get("opacity", 0.9)))),
+                "intensity": max(0.25, min(1.5, float(data.get("intensity", 1.0)))),
+            }
+        )
+        ordered.append(CollageLayerInstruction.model_validate(data))
+
+    palette = list(direction.palette)
+    if len(palette) < 3:
+        fallback = [
+            CollagePaletteColour(name="Warm paper", hex="#e8dfd1", role="ground"),
+            CollagePaletteColour(name="Ink", hex="#2c2a26", role="line"),
+            CollagePaletteColour(name="Clay", hex="#b86a4b", role="accent"),
+        ]
+        palette = [*palette, *fallback[len(palette):]]
+    palette = palette[:5]
+    data = direction.model_dump()
+    data["palette"] = [entry.model_dump() for entry in palette]
+    data["layer_instructions"] = [entry.model_dump() for entry in ordered]
+    return CollageDirection.model_validate(data)
+
+
+async def _record_usage(ctx: AppContext, usage: Usage) -> None:
+    try:
+        await ctx.repo.add_usage(
+            {
+                "jobId": None,
+                "provider": usage.provider,
+                "model": usage.model,
+                "operation": usage.operation or "harmonise_collage",
+                "inputTokens": usage.input_tokens,
+                "outputTokens": usage.output_tokens,
+                "images": usage.images,
+                "estimatedCostUsd": float(usage.estimated_cost_usd or 0),
+            }
+        )
+    except Exception:  # noqa: BLE001 - usage logging must not break blending
+        logger.exception("Could not record collage usage")
+
+
+async def run_session_blend(ctx: AppContext, code: str) -> None:
+    """BLEND ALL: flatten shared canvas -> Gemini analysis -> Gemini textile art.
+
+    No procedural or mock artwork is substituted on failure. The original
+    provider error is saved on the session and shown to the user.
+    """
+    code = normalise_code(code)
+    session = await ctx.repo.get_session_by_code(code)
+    if session is None:
+        return
+    previous_status = str(session.get("statusBeforeBlend") or "collecting")
+    if previous_status not in ("collecting", "ready"):
+        previous_status = "collecting"
+    try:
+        contributions = list(session.get("contributions") or [])
+        if not contributions:
+            raise ProviderError("Add at least one artwork layer before blending.", code="no_contributions")
+
+        layers: list[CollageInput] = []
+        for contribution in contributions:
+            path = contribution.get("imagePath")
+            if not path:
+                continue
+            try:
+                data = await ctx.storage.get_bytes(path)
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(
+                    f"Contribution image could not be read: {exc}", code="storage_error"
+                ) from exc
+            layers.append(
+                CollageInput(
+                    id=contribution["id"],
+                    contributor_name=contribution.get("participantName") or "Guest artist",
+                    note=contribution.get("note") or "",
+                    image_bytes=data,
+                    mime_type=contribution.get("mimeType") or "image/png",
+                    opacity=max(0.0, min(1.0, float(contribution.get("opacity", 100)) / 100.0)),
+                    intensity=max(0.0, min(1.0, float(contribution.get("intensity", 100)) / 100.0)),
+                )
+            )
+        if not layers:
+            raise ProviderError("The contribution images could not be read. Add them again.", code="storage_error")
+
+        if ctx.engine.mode != "live":
+            raise ProviderError(
+                "Gemini is not configured on the server. Collaborative artwork needs a live GEMINI_API_KEY on the backend; no mock or procedural artwork was substituted.",
+                code="gemini_unavailable",
+            )
+
+        timestamp = now_iso()
+        version = int(session.get("blendVersion") or 0) + 1
+        token = uuid.uuid4().hex[:10]
+        started = str(session.get("blendStartedAt") or timestamp)
+        seed = f"{code}:{version}:{started}:{token}"
+        controls = dict(DEFAULT_SETTINGS)
+        controls.update(session.get("blendSettings") or {})
+        theme_parts = [session.get("title") or "", session.get("brief") or ""]
+        theme = " — ".join(part for part in theme_parts if part) or None
+
+        await ctx.repo.update_session(
+            code,
+            {"blendStage": "combining", "blendError": None, "updatedAt": now_iso()},
+        )
+        combined_png = flatten_shared_canvas(layers, controls, seed=seed)
+        combined_path = f"sketches/collages/{code}/combined-v{version}-{token}.png"
+        combined_url = await ctx.storage.put_bytes(combined_path, combined_png, "image/png")
+
+        await ctx.repo.update_session(
+            code,
+            {"blendStage": "harmonising", "updatedAt": now_iso()},
+        )
+        complete_input = CollageInput(
+            id="complete-canvas",
+            contributor_name="All participants",
+            note=theme or "Combined collaborative canvas",
+            image_bytes=combined_png,
+            mime_type="image/png",
+            opacity=1.0,
+            intensity=1.0,
+        )
+        direction, analysis_usage = await ctx.engine.harmonise_collage(
+            [complete_input], theme, controls
+        )
+        analysis_usage.operation = "harmonise_collage"
+        await _record_usage(ctx, analysis_usage)
+        direction = _sanitise_direction(direction, [complete_input])
+
+        await ctx.repo.update_session(
+            code,
+            {"blendStage": "generating", "updatedAt": now_iso()},
+        )
+        artwork = await ctx.engine.generate_collage_artwork(
+            combined_png, direction, theme, controls
+        )
+        artwork.usage.operation = "generate_collage_artwork"
+        await _record_usage(ctx, artwork.usage)
+        final_bytes, final_width, final_height = normalise_final_artwork(artwork.data)
+
+        await ctx.repo.update_session(
+            code,
+            {"blendStage": "finishing", "updatedAt": now_iso()},
+        )
+        final_path = f"sketches/collages/{code}/artwork-v{version}-{token}.png"
+        final_url = await ctx.storage.put_bytes(final_path, final_bytes, "image/png")
+
+        finished_at = now_iso()
+        harmonisation_payload = direction.model_dump()
+        harmonisation_payload["analysisModel"] = ctx.engine.text_model
+        harmonisation_payload["artworkModel"] = ctx.engine.image_model
+        final_artwork = {
+            "url": final_url,
+            "imagePath": final_path,
+            "width": final_width,
+            "height": final_height,
+            "mimeType": "image/png",
+            "fileSize": len(final_bytes),
+            "createdAt": finished_at,
+            "version": version,
+            "harmonisationMode": "gemini",
+            "engineMode": ctx.engine.mode,
+            "model": ctx.engine.image_model,
+            "title": direction.title,
+            "artDirection": direction.art_direction,
+            "harmonisationError": None,
+        }
+        catalogue_entry = {
+            "version": version,
+            "title": direction.title,
+            "imageUrl": final_url,
+            "width": final_width,
+            "height": final_height,
+            "createdAt": finished_at,
+            "harmonisationMode": "gemini",
+        }
+        history = [entry for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
+        history.append(catalogue_entry)
+        history = history[-10:]
+
+        await ctx.repo.update_session(
+            code,
+            {
+                "status": "ready",
+                "mode": ctx.engine.mode,
+                "finalArtwork": final_artwork,
+                "harmonisation": harmonisation_payload,
+                "artworkHistory": history,
+                "combinedCanvas": {
+                    "url": combined_url,
+                    "imagePath": combined_path,
+                    "width": COMBINED_WIDTH,
+                    "height": COMBINED_HEIGHT,
+                    "createdAt": finished_at,
+                    "version": version,
+                },
+                "blendStage": None,
+                "blendError": None,
+                "blendVersion": version,
+                "blendedAt": finished_at,
+                "artworkStale": False,
+                "blendedContributionIds": [layer.id for layer in layers],
+                "statusBeforeBlend": None,
+                "updatedAt": finished_at,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - keep the session usable and report the API error
+        logger.exception("Collaborative collage blend failed for session %s", code)
+        message = exc.message if isinstance(exc, ProviderError) else str(exc)
+        safe = " ".join(message.split())[:700] or "The blend could not be completed."
+        try:
+            current = await ctx.repo.get_session_by_code(code)
+            if current is not None:
+                await ctx.repo.update_session(
+                    code,
+                    {
+                        "status": previous_status,
+                        "blendStage": None,
+                        "blendError": safe,
+                        "updatedAt": now_iso(),
+                    },
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not restore session %s after a blend failure", code)
+
+
+def new_contribution_id() -> str:
+    return str(uuid.uuid4())

@@ -43,6 +43,14 @@ async def dispatch_fusion_job(ctx: AppContext, job_id: str) -> str:
     return "in-process"
 
 
+async def dispatch_session_blend(ctx: AppContext, code: str) -> str:
+    """Start the collaborative AI collage harmonisation task."""
+    from app.services.collaboration import run_session_blend
+
+    _spawn(run_session_blend(ctx, code))
+    return "in-process"
+
+
 async def dispatch_sketch_analysis(ctx: AppContext, sketch_id: str, job_id: str) -> str:
     if ctx.settings.inngest_enabled:
         try:

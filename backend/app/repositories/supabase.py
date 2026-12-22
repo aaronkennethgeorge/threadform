@@ -424,6 +424,49 @@ class SupabaseRepository:
             await db.table("garment_contributors").insert(links).execute()
         return self._garment_out(row)
 
+    # ------------------------------------------------------------ sessions
+    async def create_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        db = await self._db()
+        payload = {
+            "code": session["code"],
+            "owner_key": session["ownerKey"],
+            "created_at": session["createdAt"],
+            "updated_at": session["updatedAt"],
+            "data": session,
+        }
+        await db.table("collaboration_sessions").insert(payload).execute()
+        return session
+
+    async def get_session_by_code(self, code: str) -> dict[str, Any] | None:
+        db = await self._db()
+        row = _one(
+            await db.table("collaboration_sessions")
+            .select("data")
+            .eq("code", code.upper())
+            .limit(1)
+            .execute()
+        )
+        return (row or {}).get("data")
+
+    async def update_session(self, code: str, fields: dict[str, Any]) -> dict[str, Any]:
+        db = await self._db()
+        row = _one(
+            await db.table("collaboration_sessions")
+            .select("data")
+            .eq("code", code.upper())
+            .limit(1)
+            .execute()
+        )
+        if not row:
+            raise KeyError(code)
+        data = row.get("data") or {}
+        data.update(fields)
+        data["updatedAt"] = fields.get("updatedAt") or _now()
+        await db.table("collaboration_sessions").update(
+            {"data": data, "updated_at": data["updatedAt"]}
+        ).eq("code", data["code"]).execute()
+        return data
+
     # --------------------------------------------------------------- votes
     async def list_liked_sketch_ids(self, voter_key: str) -> list[str]:
         db = await self._db()

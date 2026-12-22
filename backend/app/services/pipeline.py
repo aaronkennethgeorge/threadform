@@ -81,8 +81,7 @@ async def _record_usage(ctx: AppContext, job: dict[str, Any], usage: Usage) -> N
     await ctx.repo.update_job(job["id"], {"estimatedCostUsd": job["estimatedCostUsd"], "updatedAt": now_iso()})
 
 
-async def _load_sketch_inputs(ctx: AppContext, job: dict[str, Any]) -> list[SketchInput]:
-    ids: list[str] = list(job.get("inputSketchIds") or [])
+async def load_sketch_inputs(ctx: AppContext, ids: list[str]) -> list[SketchInput]:
     rows = await ctx.repo.get_sketches_by_ids(ids)
     by_id = {row["id"]: row for row in rows}
     missing = [sketch_id for sketch_id in ids if sketch_id not in by_id]
@@ -112,6 +111,11 @@ async def _load_sketch_inputs(ctx: AppContext, job: dict[str, Any]) -> list[Sket
             )
         )
     return inputs
+
+
+async def _load_sketch_inputs(ctx: AppContext, job: dict[str, Any]) -> list[SketchInput]:
+    ids: list[str] = list(job.get("inputSketchIds") or [])
+    return await load_sketch_inputs(ctx, ids)
 
 
 def _slug(value: str) -> str:
@@ -276,6 +280,8 @@ def build_blueprint(
         garment_details=design.garment_details,
         tags=design.tags[:5],
         subtitle=design.subtitle,
+        complementary_ideas=design.complementary_ideas,
+        contrasting_elements=design.contrasting_elements,
         mode="live" if mode == "live" else "mock",
         provider=provider,
         model=model,

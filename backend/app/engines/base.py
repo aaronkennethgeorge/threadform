@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from app.schemas import ArtworkPlacement, FusionDesign, GarmentBlueprint, SketchAnalysis
+from app.schemas import ArtworkPlacement, CollageDirection, FusionDesign, GarmentBlueprint, SketchAnalysis
 
 
 @dataclass
@@ -19,6 +19,19 @@ class SketchInput:
     tags: list[str]
     image_bytes: bytes
     mime_type: str
+
+
+@dataclass
+class CollageInput:
+    """One participant's uploaded artwork layer for a collaborative collage."""
+
+    id: str
+    contributor_name: str
+    note: str
+    image_bytes: bytes
+    mime_type: str
+    opacity: float = 1.0
+    intensity: float = 1.0
 
 
 @dataclass
@@ -60,4 +73,19 @@ class Engine(Protocol):
         blueprint: GarmentBlueprint,
         placement: ArtworkPlacement,
         references: list[SketchInput],
+    ) -> PanelArtwork: ...
+
+    async def harmonise_collage(
+        self,
+        inputs: list[CollageInput],
+        theme: str | None,
+        controls: dict,
+    ) -> tuple[CollageDirection, Usage]: ...
+
+    async def generate_collage_artwork(
+        self,
+        combined_canvas: bytes,
+        direction: CollageDirection,
+        theme: str | None,
+        controls: dict,
     ) -> PanelArtwork: ...

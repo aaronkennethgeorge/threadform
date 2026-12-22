@@ -65,6 +65,10 @@ class LocalRepository:
                 CREATE TABLE IF NOT EXISTS usage_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS collaboration_sessions (
+                    code TEXT PRIMARY KEY, owner_key TEXT NOT NULL, created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL, data TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_jobs_actor ON jobs(actor_key, created_at);
                 CREATE INDEX IF NOT EXISTS idx_sketches_owner ON sketches(owner_key, created_at);
                 """
@@ -341,6 +345,45 @@ class LocalRepository:
                 (row["id"], row["createdAt"], json.dumps(row)),
             )
         return row
+
+    # ------------------------------------------------------- sessions
+    async def create_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO collaboration_sessions(code, owner_key, created_at, updated_at, data) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    session["code"],
+                    session["ownerKey"],
+                    session["createdAt"],
+                    session["updatedAt"],
+                    json.dumps(session),
+                ),
+            )
+            return session
+
+    async def get_session_by_code(self, code: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT data FROM collaboration_sessions WHERE code = ?", (code.upper(),)
+            ).fetchone()
+            return self._loads(row["data"]) if row else None
+
+    async def update_session(self, code: str, fields: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT data FROM collaboration_sessions WHERE code = ?", (code.upper(),)
+            ).fetchone()
+            if row is None:
+                raise KeyError(code)
+            data = self._loads(row["data"])
+            data.update(fields)
+            data["updatedAt"] = fields.get("updatedAt") or _now()
+            conn.execute(
+                "UPDATE collaboration_sessions SET data = ?, updated_at = ? WHERE code = ?",
+                (json.dumps(data), data["updatedAt"], data["code"]),
+            )
+            return data
 
     # -------------------------------------------------------------- votes
     async def list_liked_sketch_ids(self, voter_key: str) -> list[str]:

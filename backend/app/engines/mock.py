@@ -16,9 +16,13 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from app.config import Settings
-from app.engines.base import PanelArtwork, SketchInput, Usage
+from app.engines.base import CollageInput, PanelArtwork, SketchInput, Usage
+from app.errors import ProviderError
 from app.schemas import (
     ArtworkPlacement,
+    CollageDirection,
+    CollageLayerInstruction,
+    CollagePaletteColour,
     ContributionNote,
     FabricRecommendation,
     FusionDesign,
@@ -332,6 +336,99 @@ class MockEngine:
         usage = self._usage("design_fusion")
         usage.input_tokens = None
         return design, usage
+
+    async def harmonise_collage(
+        self,
+        inputs: list[CollageInput],
+        theme: str | None,
+        controls: dict,
+    ) -> tuple[CollageDirection, Usage]:
+        """Deterministic art direction for abstract textile collages (no AI call)."""
+        sampled: list[str] = []
+        for item in inputs:
+            for colour in _image_colours(item.image_bytes, limit=2):
+                if colour not in sampled:
+                    sampled.append(colour)
+        colours = [c for c in sampled if _is_interesting_colour(c)]
+        for fallback in FALLBACK_PALETTE:
+            if len(colours) >= 4:
+                break
+            if fallback not in colours:
+                colours.append(fallback)
+        colours = colours[:5]
+        roles = ["ground", "wash", "accent", "line", "texture"]
+        palette = [
+            CollagePaletteColour(
+                name=next((n.title() for n, h in COLOUR_WORDS.items() if h == value), f"Tone {i + 1}"),
+                hex=value,
+                role=roles[i] if i < len(roles) else "accent",
+            )
+            for i, value in enumerate(colours)
+        ]
+        modes = ["multiply", "screen", "overlay", "soft_light", "normal"]
+        instructions: list[CollageLayerInstruction] = []
+        for index, item in enumerate(inputs):
+            rng = random.Random(_seed(item.id, item.contributor_name, str(index)))
+            instructions.append(
+                CollageLayerInstruction(
+                    contribution_id=item.id,
+                    role=("hero motif", "colour wash", "rhythmic pattern", "quiet texture", "line accent")[index % 5],
+                    scale=round(rng.uniform(0.82, 1.28), 2),
+                    rotation=rng.randint(-18, 18),
+                    offset_x=round(rng.uniform(-0.16, 0.16), 2),
+                    offset_y=round(rng.uniform(-0.14, 0.14), 2),
+                    blend_mode=modes[index % len(modes)],
+                    opacity=round(rng.uniform(0.62, 0.95), 2),
+                    intensity=round(rng.uniform(0.85, 1.2), 2),
+                    notes=f"Mock placement for {item.contributor_name}'s layer: overlapping abstract composition.",
+                )
+            )
+        names = ", ".join(dict.fromkeys(item.contributor_name for item in inputs))
+        direction = CollageDirection(
+            title="Interwoven Tones",
+            art_direction=(
+                f"An abstract textile collage built from {len(inputs)} shared layers by {names or 'the group'}. "
+                "Overlapping patterns, washes and linework are arranged as a flat artwork, not a garment. "
+                "No AI model was called: this art direction uses deterministic local rules."
+            ),
+            palette=palette,
+            composition="Balanced layered composition with overlapping motifs, soft colour washes and woven grain.",
+            motifs=["overlapping lines", "layered marks", "pattern fragments", "woven texture"],
+            texture_notes=["fine linen grain", "soft paper speckle", "translucent colour washes"],
+            harmony_notes=[
+                "Each participant's marks stay visible as a separate layer.",
+                "Colours are tied together with a shared palette and paper grain.",
+                "Clashing scales are balanced with varied rotation and opacity.",
+            ],
+            layer_instructions=instructions or [
+                CollageLayerInstruction(
+                    contribution_id="placeholder",
+                    role="hero motif",
+                    scale=1.0,
+                    rotation=0,
+                    offset_x=0.0,
+                    offset_y=0.0,
+                    blend_mode="normal",
+                    opacity=0.8,
+                    intensity=1.0,
+                    notes="Default layer.",
+                )
+            ],
+        )
+        usage = self._usage("harmonise_collage")
+        return direction, usage
+
+    async def generate_collage_artwork(
+        self,
+        combined_canvas: bytes,
+        direction: CollageDirection,
+        theme: str | None,
+        controls: dict,
+    ) -> PanelArtwork:
+        raise ProviderError(
+            "Gemini is required for collaborative textile artwork. The backend is in mock mode, so no AI artwork was made.",
+            code="gemini_unavailable",
+        )
 
     async def generate_panel(
         self,

@@ -23,17 +23,21 @@ from PIL import Image
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.engines.base import PanelArtwork, SketchInput, Usage
+from app.engines.base import CollageInput, PanelArtwork, SketchInput, Usage
 from app.engines.prompts import (
     ANALYSIS_SYSTEM_INSTRUCTION,
     ARTWORK_SYSTEM_INSTRUCTION,
+    COLLAGE_ARTWORK_SYSTEM_INSTRUCTION,
+    COLLAGE_SYSTEM_INSTRUCTION,
     DESIGN_SYSTEM_INSTRUCTION,
     build_analysis_prompt,
+    build_collage_artwork_prompt,
+    build_collage_prompt,
     build_design_prompt,
     build_panel_prompt,
 )
 from app.errors import ProviderError
-from app.schemas import ArtworkPlacement, FusionDesign, GarmentBlueprint, SketchAnalysis
+from app.schemas import ArtworkPlacement, CollageDirection, FusionDesign, GarmentBlueprint, SketchAnalysis
 
 logger = logging.getLogger("threadform.gemini")
 
@@ -298,6 +302,123 @@ class GeminiEngine:
             operation="design_fusion",
         )
         return design, usage
+
+    async def harmonise_collage(
+        self,
+        inputs: list[CollageInput],
+        theme: str | None,
+        controls: dict,
+    ) -> tuple[CollageDirection, Usage]:
+        from google.genai import types
+
+        contents: list[Any] = [types.Part.from_text(text=build_collage_prompt(inputs, theme, controls))]
+        for item in inputs[:12]:
+            contents.append(
+                types.Part.from_text(
+                    text=f"Contribution id: {item.id} | participant: {item.contributor_name} | note: {item.note or 'none'}"
+                )
+            )
+            contents.append(types.Part.from_bytes(data=item.image_bytes, mime_type=item.mime_type))
+        direction, usage = await self._structured(
+            model=self.text_model,
+            contents=contents,
+            system_instruction=COLLAGE_SYSTEM_INSTRUCTION,
+            schema=CollageDirection,
+            operation="harmonise_collage",
+        )
+        usage.operation = "harmonise_collage"
+        return direction, usage
+
+    async def generate_collage_artwork(
+        self,
+        combined_canvas: bytes,
+        direction: CollageDirection,
+        theme: str | None,
+        controls: dict,
+    ) -> PanelArtwork:
+        """Send the COMPLETE combined canvas to Gemini and return premium textile art.
+
+        There is no procedural or mock fallback here: if Gemini fails, the
+        caller receives a ProviderError with the API message.
+        """
+        from google.genai import types
+
+        prompt = build_collage_artwork_prompt(direction.model_dump(), theme, controls)
+        contents: list[Any] = [
+            types.Part.from_text(
+                text=(
+                    f"{COLLAGE_ARTWORK_SYSTEM_INSTRUCTION}\n\n{prompt}\n"
+                    "The attached image is the COMPLETE combined canvas made by the participants. "
+                    "Use it as the source of their ideas and marks, then create the finished artwork."
+                )
+            ),
+            types.Part.from_bytes(data=combined_canvas, mime_type="image/png"),
+        ]
+        config = types.GenerateContentConfig(
+            response_modalities=["IMAGE"],
+            image_config=types.ImageConfig(aspect_ratio="4:5", image_size="2K"),
+        )
+        last_error = "no image was returned"
+        last_code = "collage_generation_failed"
+        for attempt in range(self._settings.gemini_max_retries + 1):
+            if attempt:
+                await asyncio.sleep(min(2 * attempt, 8))
+            try:
+                response = await self._generate(
+                    model=self.image_model, contents=contents, config=config
+                )
+            except ProviderError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)[:400]
+                logger.warning(
+                    "Gemini collage artwork request failed on attempt %s/%s: %s",
+                    attempt + 1,
+                    self._settings.gemini_max_retries + 1,
+                    last_error,
+                )
+                error_text = last_error.lower()
+                if any(marker in error_text for marker in ("429", "resource_exhausted", "quota", "limit: 0", "billing", "401", "403", "api key", "permission")):
+                    last_code = "gemini_api_error"
+                    break
+                if not _is_transient_error(exc):
+                    break
+                continue
+            try:
+                images = _extract_images(response)
+                if not images:
+                    text = _extract_text(response).strip()
+                    raise ValueError(
+                        "Gemini returned no image" + (f" (text: {text[:200]})" if text else "")
+                    )
+                data, mime = images[0]
+                with Image.open(io.BytesIO(data)) as image:
+                    image.verify()
+                input_tokens, output_tokens = _usage_from_response(response)
+                usage = Usage(
+                    provider=self.provider,
+                    model=self.image_model,
+                    operation="generate_collage_artwork",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    images=1,
+                    estimated_cost_usd=self._image_cost(1),
+                )
+                return PanelArtwork(data=data, mime_type=mime, usage=usage)
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)[:400]
+                last_code = "gemini_api_error"
+                logger.warning(
+                    "Gemini collage artwork returned an invalid image on attempt %s/%s: %s",
+                    attempt + 1,
+                    self._settings.gemini_max_retries + 1,
+                    last_error,
+                )
+                continue
+        raise ProviderError(
+            f"Gemini could not create the textile artwork: {last_error}",
+            code=last_code,
+        )
 
     async def generate_panel(
         self,

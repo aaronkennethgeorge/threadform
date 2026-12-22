@@ -11,11 +11,19 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 
 from app.auth import Actor, get_actor
 from app.context import get_context
-from app.errors import AppError, NotFoundError, RateLimitError, ValidationError
+from app.errors import AppError, ConflictError, NotFoundError, RateLimitError, ValidationError
 from app.repositories.base import ACTIVE_JOB_STATUSES, filter_and_paginate_sketches
-from app.schemas import SKETCH_CATEGORIES, FusionRequest, VoteRequest
+from app.schemas import (
+    SKETCH_CATEGORIES,
+    FusionRequest,
+    SessionCreateRequest,
+    SessionJoinRequest,
+    SessionSettingsRequest,
+    VoteRequest,
+)
 from app.serializers import contributor_public, garment_public, job_public, sketch_public
-from app.services.dispatch import dispatch_fusion_job, dispatch_sketch_analysis
+from app.services import collaboration as collab
+from app.services.dispatch import dispatch_fusion_job, dispatch_session_blend, dispatch_sketch_analysis
 from app.services.images import validate_image_bytes
 from app.services.pipeline import idempotency_key
 
@@ -360,6 +368,306 @@ async def submit_studio_sketches(
         "job": job_public(job),
         "mode": ctx.mode,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Collaborative abstract collage sessions                                      #
+# --------------------------------------------------------------------------- #
+
+
+async def _session_or_404(code: str) -> dict[str, Any]:
+    ctx = get_context()
+    session = await ctx.repo.get_session_by_code(collab.normalise_code(code))
+    if session is None:
+        raise NotFoundError("Design session not found. Check the code and try again.", code="session_not_found")
+    return session
+
+
+def _require_collab_participant(session: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    participant = collab.find_participant(session, actor)
+    if participant is None:
+        raise AppError(
+            "Join this session to enter the shared canvas.",
+            code="not_a_participant",
+            status_code=403,
+        )
+    return participant
+
+
+@router.post("/sessions", status_code=201)
+async def create_collab_session(
+    payload: SessionCreateRequest, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
+    ctx = get_context()
+    code = await collab.generate_session_code(ctx)
+    owner_name = collab.clean_text(payload.ownerName or actor.display_name, 60) or "Session owner"
+    profile = await ctx.repo.ensure_profile(
+        user_id=actor.user_id,
+        guest_key=None if actor.user_id else actor.guest_key,
+        display_name=owner_name,
+        handle=None,
+    )
+    participant = collab.participant_entry(
+        actor=actor, name=owner_name, contributor_id=profile["id"], role="owner"
+    )
+    timestamp = collab.now_iso()
+    session = {
+        "code": code,
+        "title": collab.clean_text(payload.title, 80) or "Shared textile collage",
+        "brief": collab.clean_text(payload.brief, 600),
+        "ownerKey": actor.key,
+        "ownerName": participant["name"],
+        "status": "collecting",
+        "mode": ctx.engine.mode,
+        "participants": [participant],
+        "contributions": [],
+        "blendSettings": dict(collab.DEFAULT_SETTINGS),
+        "blendVersion": 0,
+        "artworkStale": False,
+        "createdAt": timestamp,
+        "updatedAt": timestamp,
+    }
+    created = await ctx.repo.create_session(session)
+    return collab.session_public(created, actor)
+
+
+@router.get("/sessions/{code}/preview")
+async def preview_collab_session(code: str) -> dict[str, Any]:
+    session = await _session_or_404(code)
+    return collab.session_preview(session)
+
+
+@router.post("/sessions/{code}/join")
+async def join_collab_session(
+    code: str, payload: SessionJoinRequest, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
+    ctx = get_context()
+    session = await _session_or_404(code)
+    name = collab.clean_text(payload.name, 60)
+    if not name:
+        raise ValidationError("Enter your name before joining.", code="missing_name")
+    participants = list(session.get("participants") or [])
+    existing = collab.find_participant(session, actor)
+    timestamp = collab.now_iso()
+    if existing is not None:
+        existing["name"] = name
+        existing["lastSeenAt"] = timestamp
+        updated = await ctx.repo.update_session(
+            session["code"], {"participants": participants, "updatedAt": timestamp}
+        )
+        return collab.session_public(updated, actor)
+    if len(participants) >= 16:
+        raise ConflictError("This session is full (16 participants).", code="session_full")
+    profile = await ctx.repo.ensure_profile(
+        user_id=actor.user_id,
+        guest_key=None if actor.user_id else actor.guest_key,
+        display_name=name,
+        handle=None,
+    )
+    role = "owner" if actor.key == session.get("ownerKey") else "participant"
+    participants.append(
+        collab.participant_entry(actor=actor, name=name, contributor_id=profile["id"], role=role)
+    )
+    updated = await ctx.repo.update_session(
+        session["code"], {"participants": participants, "updatedAt": timestamp}
+    )
+    return collab.session_public(updated, actor)
+
+
+@router.get("/sessions/{code}/display")
+async def display_collab_session(code: str) -> dict[str, Any]:
+    """Public projection-display payload for a session code (read only)."""
+    session = await _session_or_404(code)
+    return collab.session_public(session, None)
+
+
+@router.get("/sessions/{code}")
+async def get_collab_session(code: str, actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    ctx = get_context()
+    session = await _session_or_404(code)
+    participant = _require_collab_participant(session, actor)
+    last_seen = participant.get("lastSeenAt")
+    now = datetime.now(timezone.utc)
+    touch = True
+    if last_seen:
+        try:
+            seen = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
+            touch = (now - seen).total_seconds() > 8
+        except ValueError:
+            touch = True
+    if touch:
+        participants = list(session.get("participants") or [])
+        for item in participants:
+            if item.get("actorKey") == actor.key:
+                item["lastSeenAt"] = now.isoformat().replace("+00:00", "Z")
+                break
+        session = await ctx.repo.update_session(
+            session["code"], {"participants": participants, "updatedAt": now.isoformat().replace("+00:00", "Z")}
+        )
+    return collab.session_public(session, actor)
+
+
+@router.post("/sessions/{code}/contributions", status_code=201)
+async def add_collab_contribution(
+    code: str,
+    file: UploadFile = File(...),
+    note: str | None = Form(default=None),
+    actor: Actor = Depends(get_actor),
+) -> dict[str, Any]:
+    ctx = get_context()
+    settings = ctx.settings
+    session = await _session_or_404(code)
+    participant = _require_collab_participant(session, actor)
+    if session.get("status") == "blending":
+        raise ConflictError(
+            "A blend is running. Wait for it to finish before adding another layer.",
+            code="session_blending",
+        )
+    contributions = list(session.get("contributions") or [])
+    if len(contributions) >= collab.MAX_CONTRIBUTIONS:
+        raise ValidationError(
+            f"This canvas is full ({collab.MAX_CONTRIBUTIONS} layers). Start a new session for more work.",
+            code="canvas_full",
+        )
+    data = await file.read(settings.upload_max_bytes + 1)
+    info = validate_image_bytes(data, declared_type=file.content_type, max_bytes=settings.upload_max_bytes)
+    contribution_id = collab.new_contribution_id()
+    storage_path = f"sketches/collages/{session['code']}/{contribution_id}.{info.extension}"
+    try:
+        image_url = await ctx.storage.put_bytes(storage_path, data, info.mime_type)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Collage contribution upload to storage failed")
+        raise AppError("The artwork layer could not be stored. Try again.", code="storage_error", status_code=503) from exc
+    timestamp = collab.now_iso()
+    contribution = {
+        "id": contribution_id,
+        "actorKey": actor.key,
+        "participantId": participant.get("id") or collab.public_participant_id(actor.key),
+        "participantName": participant.get("name") or "Guest artist",
+        "imagePath": storage_path,
+        "imageUrl": image_url,
+        "mimeType": info.mime_type,
+        "width": info.width,
+        "height": info.height,
+        "note": collab.clean_text(note, 180),
+        "opacity": 100,
+        "intensity": 100,
+        "createdAt": timestamp,
+    }
+    contributions.append(contribution)
+    had_artwork = bool(session.get("finalArtwork"))
+    fields: dict[str, Any] = {
+        "contributions": contributions,
+        "status": "collecting" if session.get("status") != "blending" else session.get("status"),
+        "blendError": None,
+        "updatedAt": timestamp,
+    }
+    if had_artwork:
+        fields["artworkStale"] = True
+    updated = await ctx.repo.update_session(session["code"], fields)
+    return collab.session_public(updated, actor)
+
+
+@router.post("/sessions/{code}/contributions/{contribution_id}/remove")
+async def remove_collab_contribution(
+    code: str, contribution_id: str, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
+    ctx = get_context()
+    session = await _session_or_404(code)
+    _require_collab_participant(session, actor)
+    if session.get("status") == "blending":
+        raise ConflictError("Wait for the current blend to finish before removing a layer.", code="session_blending")
+    contributions = list(session.get("contributions") or [])
+    target = next((item for item in contributions if item.get("id") == contribution_id), None)
+    if target is None:
+        raise NotFoundError("Contribution not found.", code="contribution_not_found")
+    if target.get("actorKey") != actor.key and actor.key != session.get("ownerKey"):
+        raise AppError("You can only remove your own contribution.", code="not_allowed", status_code=403)
+    remaining = [item for item in contributions if item.get("id") != contribution_id]
+    timestamp = collab.now_iso()
+    updated = await ctx.repo.update_session(
+        session["code"],
+        {
+            "contributions": remaining,
+            "status": "collecting" if session.get("status") != "blending" else session.get("status"),
+            "artworkStale": True if session.get("finalArtwork") else bool(session.get("artworkStale")),
+            "updatedAt": timestamp,
+        },
+    )
+    return collab.session_public(updated, actor)
+
+
+@router.post("/sessions/{code}/settings")
+async def update_collab_settings(
+    code: str, payload: SessionSettingsRequest, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
+    ctx = get_context()
+    session = await _session_or_404(code)
+    _require_collab_participant(session, actor)
+    if session.get("status") == "blending":
+        raise ConflictError("Wait for the current blend to finish before changing the controls.", code="session_blending")
+    current = dict(collab.DEFAULT_SETTINGS)
+    current.update(session.get("blendSettings") or {})
+    changed = False
+    for key in ("intensity", "opacity", "composition"):
+        value = getattr(payload, key)
+        if value is not None and current.get(key) != value:
+            current[key] = value
+            changed = True
+    contributions = list(session.get("contributions") or [])
+    overrides = {item.id: item for item in payload.contributionSettings}
+    for item in contributions:
+        override = overrides.get(item.get("id") or "")
+        if override is None:
+            continue
+        if override.opacity is not None and int(item.get("opacity", 100)) != override.opacity:
+            item["opacity"] = override.opacity
+            changed = True
+        if override.intensity is not None and int(item.get("intensity", 100)) != override.intensity:
+            item["intensity"] = override.intensity
+            changed = True
+    timestamp = collab.now_iso()
+    fields: dict[str, Any] = {
+        "blendSettings": current,
+        "contributions": contributions,
+        "updatedAt": timestamp,
+    }
+    if changed and session.get("finalArtwork"):
+        fields["artworkStale"] = True
+    updated = await ctx.repo.update_session(session["code"], fields)
+    return collab.session_public(updated, actor)
+
+
+@router.post("/sessions/{code}/blend", status_code=202)
+async def blend_collab_session(code: str, actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    ctx = get_context()
+    session = await _session_or_404(code)
+    _require_collab_participant(session, actor)
+    if session.get("status") == "blending":
+        raise ConflictError("A blend is already running on this canvas.", code="session_blending")
+    if not (session.get("contributions") or []):
+        raise ValidationError(
+            "Add at least one artwork layer before blending the contributions.",
+            code="no_contributions",
+        )
+    timestamp = collab.now_iso()
+    previous_status = session.get("status")
+    if previous_status not in ("collecting", "ready"):
+        previous_status = "collecting"
+    updated = await ctx.repo.update_session(
+        session["code"],
+        {
+            "status": "blending",
+            "statusBeforeBlend": previous_status,
+            "blendStage": "reading",
+            "blendError": None,
+            "blendStartedAt": timestamp,
+            "blendRequestedBy": actor.key,
+            "updatedAt": timestamp,
+        },
+    )
+    await dispatch_session_blend(ctx, session["code"])
+    return collab.session_public(updated, actor)
 
 
 @router.get("/contributors")
