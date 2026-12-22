@@ -1,0 +1,12 @@
+.venv
+.local
+.pytest_cache
+tests
+deploy
+**/__pycache__
+*.pyc
+.env
+.env.*
+Dockerfile
+.dockerignore
+fly.toml

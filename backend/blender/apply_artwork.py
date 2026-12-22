@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,13 +76,13 @@ def apply_texture(material: bpy.types.Material, image_path: Path) -> bool:
 def setup_render(scene, preview_path: Path) -> None:
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
-    scene.cycles.samples = 24
+    scene.cycles.samples = int(os.environ.get("PREVIEW_RENDER_SAMPLES", "24"))
     try:
         scene.cycles.use_denoising = True
     except Exception:  # noqa: BLE001 - denoiser optional
         pass
-    scene.render.resolution_x = 720
-    scene.render.resolution_y = 900
+    scene.render.resolution_x = int(os.environ.get("PREVIEW_RENDER_WIDTH", "720"))
+    scene.render.resolution_y = int(os.environ.get("PREVIEW_RENDER_HEIGHT", "900"))
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
