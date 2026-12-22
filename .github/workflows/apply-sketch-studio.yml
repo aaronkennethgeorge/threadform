@@ -16,17 +16,20 @@ jobs:
           fetch-depth: 0
       - name: Download and apply update
         run: |
+          set -e
+          curl -fLsS -A "Mozilla/5.0" "https://filebin.net/threadform-sketch-studio-22dec-0612/threadform-update.tgz" -o /tmp/raw.bin
+          echo "downloaded $(wc -c < /tmp/raw.bin) bytes"
           python3 - <<'PY'
-          import urllib.request
-          data = urllib.request.urlopen('https://filebin.net/threadform-sketch-studio-22dec-0612/threadform-update.tgz').read()
-          if data[:2] != b'\x1f\x8b':
-              start = data.find(b'\r\n\r\n') + 4
-              end = data.rfind(b'\r\n--')
+          d = open('/tmp/raw.bin', 'rb').read()
+          if d[:2] != b'\x1f\x8b':
+              start = d.find(b'\r\n\r\n') + 4
+              end = d.rfind(b'\r\n--')
               if start > 3 and end > start:
-                  data = data[start:end]
-          if data[:2] != b'\x1f\x8b':
-              raise SystemExit('Downloaded payload is not a gzip archive')
-          open('/tmp/threadform-update.tgz', 'wb').write(data)
+                  d = d[start:end]
+          if d[:2] != b'\x1f\x8b':
+              raise SystemExit('Downloaded payload is not a gzip archive: ' + repr(d[:80]))
+          open('/tmp/threadform-update.tgz', 'wb').write(d)
+          print('archive bytes', len(d))
           PY
           tar -xzf /tmp/threadform-update.tgz -C .
           rm -f components/viewer/GarmentViewer.tsx components/viewer/GarmentModel.tsx components/viewer/StudioRig.tsx components/viewer/ViewerControls.tsx
