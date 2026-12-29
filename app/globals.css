@@ -187,6 +187,49 @@
   }
 }
 
+/* Collaborative textile studio: final artwork reveal and BLEND ALL glow. */
+@keyframes collage-reveal {
+  from {
+    opacity: 0;
+    filter: blur(10px);
+    transform: scale(1.025);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+.collage-reveal {
+  animation: collage-reveal 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes blend-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 30px rgba(143, 123, 255, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 52px rgba(216, 242, 107, 0.42);
+  }
+}
+
+.blend-all-button:not(:disabled) {
+  animation: blend-glow 2.8s ease-in-out infinite;
+}
+
+/* Projection display view: full-viewport canvas with no site scrollbars or chrome. */
+body.projection-display {
+  overflow: hidden;
+}
+
+body.projection-display > .skip-link,
+body.projection-display > header,
+body.projection-display > footer {
+  display: none !important;
+}
+
 /* Thin, quiet scrollbars for horizontal rails and panels. */
 @layer utilities {
   .scrollbar-none {

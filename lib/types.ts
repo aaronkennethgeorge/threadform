@@ -363,3 +363,331 @@ export interface VoteResult {
   liked: boolean;
   likes: number;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Collaborative abstract textile studio                                      */
+/* -------------------------------------------------------------------------- */
+
+export type CollabSessionStatus = "collecting" | "blending" | "ready";
+export type CollabComposition = "balanced" | "layered" | "bold" | "airy";
+
+export interface CollabBlendSettings {
+  intensity: number;
+  opacity: number;
+  composition: CollabComposition;
+}
+
+export interface CollabParticipant {
+  id: string;
+  name: string;
+  role: string;
+  isOwner: boolean;
+  isMe: boolean;
+  joinedAt?: string;
+  lastSeenAt?: string;
+  online: boolean;
+  contributionCount: number;
+  status: string;
+  submissionStatus: string;
+}
+
+export interface CollabContribution {
+  id: string;
+  number: number;
+  participantId: string;
+  participantName: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  note: string;
+  opacity: number;
+  intensity: number;
+  createdAt: string;
+  isMe: boolean;
+}
+
+export interface CollabPaletteColour {
+  name: string;
+  hex: string;
+  role: string;
+}
+
+export interface CollabLayerInstruction {
+  contribution_id: string;
+  role: string;
+  scale: number;
+  rotation: number;
+  offset_x: number;
+  offset_y: number;
+  blend_mode: string;
+  opacity: number;
+  intensity: number;
+  notes: string;
+}
+
+export interface CollabHarmonisation {
+  title: string;
+  visual_analysis?: string;
+  colour_analysis?: string;
+  art_direction: string;
+  palette: CollabPaletteColour[];
+  composition: string;
+  motifs: string[];
+  texture_notes: string[];
+  texture_plan?: string[];
+  design_direction?: string[];
+  harmony_notes: string[];
+  layer_instructions: CollabLayerInstruction[];
+  analysisModel?: string;
+  artworkModel?: string;
+}
+
+export interface CollabFinalArtwork {
+  url: string;
+  width: number;
+  height: number;
+  mimeType: string;
+  fileSize: number;
+  createdAt?: string;
+  version: number;
+  harmonisationMode: string;
+  engineMode: string;
+  model: string;
+  title: string;
+  artDirection: string;
+  harmonisationError?: string | null;
+}
+
+export interface CollabCombinedCanvas {
+  url: string;
+  width: number;
+  height: number;
+  createdAt?: string;
+  version: number;
+}
+
+export interface CollabArtworkHistoryEntry {
+  version: number;
+  title: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  createdAt?: string;
+  harmonisationMode: string;
+}
+
+export interface CollabSession {
+  code: string;
+  title: string;
+  brief: string;
+  ownerName: string;
+  status: CollabSessionStatus;
+  mode: "live" | "mock";
+  isOwner: boolean;
+  isParticipant: boolean;
+  me: CollabParticipant | null;
+  participants: CollabParticipant[];
+  contributions: CollabContribution[];
+  contributionCount: number;
+  blendSettings: CollabBlendSettings;
+  blendStage: string | null;
+  blendError: string | null;
+  blendErrorCode?: string | null;
+  blendVersion: number;
+  artworkStale: boolean;
+  blendedContributionIds: string[];
+  combinedCanvas: CollabCombinedCanvas | null;
+  finalArtwork: CollabFinalArtwork | null;
+  harmonisation: CollabHarmonisation | null;
+  artworkHistory: CollabArtworkHistoryEntry[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CollabSessionPreview {
+  code: string;
+  title: string;
+  brief: string;
+  ownerName: string;
+  status: CollabSessionStatus;
+  participantCount: number;
+  contributionCount: number;
+  hasFinalArtwork: boolean;
+  mode: "live" | "mock";
+}
+
+export interface CollabSessionCreateInput {
+  title?: string;
+  brief?: string;
+  ownerName: string;
+}
+
+export interface CollabSettingsUpdate {
+  intensity?: number;
+  opacity?: number;
+  composition?: CollabComposition;
+  contributionSettings?: { id: string; opacity?: number; intensity?: number }[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Public gallery                                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface GalleryArtwork {
+  id: string;
+  title: string;
+  brief: string;
+  createdAt?: string;
+  version: number;
+  participantCount: number;
+  contributionCount: number;
+  artwork: {
+    url: string;
+    width: number;
+    height: number;
+    mimeType: string;
+    fileSize: number;
+    model: string;
+    artDirection: string;
+    version: number;
+    createdAt?: string;
+  };
+  combinedCanvas: {
+    url: string;
+    width: number;
+    height: number;
+    version: number;
+  } | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin dashboard                                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface AdminMe {
+  displayName: string;
+  email: string | null;
+  authMethod: string;
+  role: "admin";
+}
+
+export interface AdminSessionSummary {
+  code: string;
+  title: string;
+  brief: string;
+  ownerName: string;
+  status: string;
+  mode: string;
+  createdAt?: string;
+  updatedAt?: string;
+  blendedAt?: string;
+  participantCount: number;
+  contributionCount: number;
+  hasCombinedCanvas: boolean;
+  hasFinalArtwork: boolean;
+  artworkStale: boolean;
+  blendStage?: string | null;
+  blendErrorCode?: string | null;
+  blendError?: string | null;
+  blendVersion: number;
+  artworkTitle: string;
+  artworkModel: string;
+  analysisModel: string;
+  artworkMode: string;
+  finalArtworkUrl: string;
+  combinedCanvasUrl: string;
+  historyCount: number;
+}
+
+export interface AdminOverview {
+  generatedAt: string;
+  administrator: { displayName: string; email: string | null; authMethod: string };
+  system: {
+    mode: string;
+    aiProvider: string;
+    textModel: string;
+    collageImageModel: string;
+    soloImageModel: string;
+    database: string;
+    storage: string;
+    supabaseConfigured: boolean;
+    adminTokenConfigured: boolean;
+    adminEmailAllowlistConfigured: boolean;
+  };
+  counts: {
+    sessions: number;
+    readyArtworks: number;
+    collecting: number;
+    blending: number;
+    contributions: number;
+    sessionsWithErrors: number;
+  };
+  recentSessions: AdminSessionSummary[];
+}
+
+export interface AdminParticipant {
+  id: string;
+  name: string;
+  role: string;
+  isOwner: boolean;
+  joinedAt?: string;
+  lastSeenAt?: string;
+  online: boolean;
+  contributionCount: number;
+  status: string;
+}
+
+export interface AdminContribution {
+  id: string;
+  number: number;
+  participantId: string;
+  participantName: string;
+  imageUrl: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  note: string;
+  opacity: number;
+  intensity: number;
+  createdAt: string;
+}
+
+export interface AdminHistoryEntry {
+  version: number;
+  title: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  fileSize: number;
+  createdAt?: string;
+  harmonisationMode: string;
+  model: string;
+  artDirection: string;
+}
+
+export interface AdminSessionDetail {
+  code: string;
+  title: string;
+  brief: string;
+  ownerName: string;
+  status: string;
+  mode: string;
+  createdAt?: string;
+  updatedAt?: string;
+  blendStartedAt?: string;
+  blendedAt?: string;
+  blendSettings: CollabBlendSettings;
+  blendStage?: string | null;
+  blendError?: string | null;
+  blendErrorCode?: string | null;
+  blendVersion: number;
+  artworkStale: boolean;
+  participantCount: number;
+  contributionCount: number;
+  participants: AdminParticipant[];
+  contributions: AdminContribution[];
+  combinedCanvas: CollabCombinedCanvas | null;
+  geminiAnalysis: CollabHarmonisation | null;
+  finalArtwork: CollabFinalArtwork | null;
+  artworkHistory: AdminHistoryEntry[];
+}

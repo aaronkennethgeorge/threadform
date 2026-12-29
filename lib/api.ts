@@ -5,8 +5,17 @@ import {
   SKETCHES,
 } from "@/lib/mock-data";
 import type {
+  AdminMe,
+  AdminOverview,
+  AdminSessionDetail,
+  AdminSessionSummary,
   ApiErrorShape,
   BackendMeta,
+  GalleryArtwork,
+  CollabSession,
+  CollabSessionCreateInput,
+  CollabSessionPreview,
+  CollabSettingsUpdate,
   Contributor,
   FusionRequest,
   Garment,
@@ -40,6 +49,15 @@ import type {
  *   GET  /contributors                                 → Contributor[]
  *   POST /sketches/:id/votes  { voterKey }             → { sketchId, liked, likes }
  *   GET  /votes?voterKey=                              → { sketchIds }
+ *   POST /sessions                                    → CollabSession
+ *   GET  /sessions/:code/preview                      → CollabSessionPreview
+ *   POST /sessions/:code/join                         → CollabSession
+ *   GET  /sessions/:code                              → CollabSession
+ *   GET  /sessions/:code/display                      → CollabSession (read only)
+ *   POST /sessions/:code/contributions                → CollabSession
+ *   POST /sessions/:code/contributions/:id/remove     → CollabSession
+ *   POST /sessions/:code/settings                     → CollabSession
+ *   POST /sessions/:code/blend                        → CollabSession
  *
  * Response shapes must match the types in lib/types.ts. Error bodies are
  * { code, message } (see ApiErrorShape).
@@ -391,6 +409,177 @@ export async function submitStudioSketch(input: StudioSketchSubmission): Promise
     notice:
       "Frontend-only prototype: your sketch was not uploaded or saved anywhere, and no AI analysis or Blender job was started.",
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Collaborative abstract textile studio                                     */
+/* -------------------------------------------------------------------------- */
+
+function requireCollabBackend(): void {
+  if (!isBackendConfigured) {
+    throw new ApiError(
+      "Collaborative artwork needs the connected backend. No shared canvas or AI blend is available without it.",
+      503,
+      "backend_not_configured",
+    );
+  }
+}
+
+export async function getCollabSessionPreview(code: string): Promise<CollabSessionPreview> {
+  requireCollabBackend();
+  return request<CollabSessionPreview>(`/sessions/${encodeURIComponent(code)}/preview`);
+}
+
+export async function createCollabSession(input: CollabSessionCreateInput): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>("/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function joinCollabSession(code: string, name: string): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/join`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function getCollabSession(code: string): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}`);
+}
+
+export async function getCollabDisplaySession(code: string): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/display`);
+}
+
+export async function addCollabContribution(
+  code: string,
+  input: { file: File; note?: string },
+): Promise<CollabSession> {
+  requireCollabBackend();
+  const form = new FormData();
+  form.set("file", input.file);
+  if (input.note) form.set("note", input.note);
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/contributions`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function removeCollabContribution(code: string, contributionId: string): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(
+    `/sessions/${encodeURIComponent(code)}/contributions/${encodeURIComponent(contributionId)}/remove`,
+    { method: "POST" },
+  );
+}
+
+export async function updateCollabSettings(
+  code: string,
+  payload: CollabSettingsUpdate,
+): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/settings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function blendCollabSession(code: string): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/blend`, {
+    method: "POST",
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Public gallery                                                             */
+/* -------------------------------------------------------------------------- */
+
+export async function getGallery(): Promise<GalleryArtwork[]> {
+  requireCollabBackend();
+  return request<GalleryArtwork[]>("/gallery");
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin dashboard API (server-side authorization on every request)           */
+/* -------------------------------------------------------------------------- */
+
+async function adminRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  if (!isBackendConfigured) {
+    throw new ApiError("The admin dashboard needs the connected backend.", 503, "backend_not_configured");
+  }
+  const clean = token.trim();
+  if (!clean) throw new ApiError("Enter your administrator access token.", 401, "admin_auth_required");
+  const send = () =>
+    fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${clean}`,
+        ...(init?.headers ?? {}),
+      },
+      cache: "no-store",
+    });
+  let response: Response;
+  try {
+    void wakeBackend();
+    response = await send();
+    if (await isAsleepResponse(response)) {
+      await wakeBackend();
+      response = await send();
+    }
+  } catch {
+    throw new ApiError("The service could not be reached. Check your connection and try again.", 0, "network_error");
+  }
+  if (!response.ok) {
+    let body: Partial<ApiErrorShape> = {};
+    try {
+      body = (await response.json()) as Partial<ApiErrorShape>;
+    } catch {
+      // Non-JSON error body.
+    }
+    throw new ApiError(
+      body.message ?? `Request failed with status ${response.status}.`,
+      response.status,
+      body.code ?? "request_failed",
+    );
+  }
+  return (await response.json()) as T;
+}
+
+export async function getAdminMe(token: string): Promise<AdminMe> {
+  return adminRequest<AdminMe>("/admin/me", token);
+}
+
+export async function getAdminOverview(token: string): Promise<AdminOverview> {
+  return adminRequest<AdminOverview>("/admin/overview", token);
+}
+
+export async function getAdminSessions(
+  token: string,
+  params: { status?: string; limit?: number; offset?: number } = {},
+): Promise<{ total: number; limit: number; offset: number; items: AdminSessionSummary[] }> {
+  const search = new URLSearchParams();
+  if (params.status) search.set("status", params.status);
+  if (params.limit !== undefined) search.set("limit", String(params.limit));
+  if (params.offset !== undefined) search.set("offset", String(params.offset));
+  const suffix = search.size > 0 ? `?${search.toString()}` : "";
+  return adminRequest<{ total: number; limit: number; offset: number; items: AdminSessionSummary[] }>(
+    `/admin/sessions${suffix}`,
+    token,
+  );
+}
+
+export async function getAdminSessionDetail(code: string, token: string): Promise<AdminSessionDetail> {
+  return adminRequest<AdminSessionDetail>(`/admin/sessions/${encodeURIComponent(code)}`, token);
 }
 
 /* -------------------------------------------------------------------------- */

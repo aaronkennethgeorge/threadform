@@ -385,6 +385,14 @@ class LocalRepository:
             )
             return data
 
+    async def list_sessions(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT data FROM collaboration_sessions ORDER BY updated_at DESC LIMIT ?",
+                (max(1, min(limit, 2000)),),
+            ).fetchall()
+        return [self._loads(row["data"]) for row in rows]
+
     # -------------------------------------------------------------- votes
     async def list_liked_sketch_ids(self, voter_key: str) -> list[str]:
         with self._lock, self._connect() as conn:

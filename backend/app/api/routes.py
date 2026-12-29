@@ -7,7 +7,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import Response
 
 from app.auth import Actor, get_actor
 from app.context import get_context
@@ -23,6 +24,7 @@ from app.schemas import (
 )
 from app.serializers import contributor_public, garment_public, job_public, sketch_public
 from app.services import collaboration as collab
+from app.services import rate_limit
 from app.services.dispatch import dispatch_fusion_job, dispatch_session_blend, dispatch_sketch_analysis
 from app.services.images import validate_image_bytes
 from app.services.pipeline import idempotency_key
@@ -122,6 +124,7 @@ async def get_sketch(sketch_id: str) -> dict[str, Any]:
 
 @router.post("/sketches", status_code=201)
 async def upload_sketch(
+    request: Request,
     file: UploadFile = File(...),
     category: str = Form(...),
     title: str | None = Form(default=None),
@@ -135,6 +138,12 @@ async def upload_sketch(
         raise ValidationError(f"Unknown category '{category}'.", code="invalid_category")
 
     since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    rate_limit.hit(
+        f"sketch-upload-ip:{rate_limit.client_ip(request)}",
+        limit=settings.max_uploads_per_hour,
+        window_seconds=3600,
+        message=f"Upload limit reached ({settings.max_uploads_per_hour} per hour). Try again later.",
+    )
     recent_uploads = await ctx.repo.count_sketches_since(actor.key, since)
     if recent_uploads >= settings.max_uploads_per_hour:
         raise RateLimitError(
@@ -218,6 +227,7 @@ async def upload_sketch(
 
 @router.post("/studio/sketches", status_code=202)
 async def submit_studio_sketches(
+    request: Request,
     front: UploadFile | None = File(default=None),
     back: UploadFile | None = File(default=None),
     category: str = Form(...),
@@ -245,6 +255,12 @@ async def submit_studio_sketches(
         )
 
     since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    rate_limit.hit(
+        f"studio-upload-ip:{rate_limit.client_ip(request)}",
+        limit=max(10, settings.max_uploads_per_hour),
+        window_seconds=3600,
+        message=f"Upload limit reached ({settings.max_uploads_per_hour} per hour). Try again later.",
+    )
     recent_uploads = await ctx.repo.count_sketches_since(actor.key, since)
     if recent_uploads + len(views) > settings.max_uploads_per_hour:
         raise RateLimitError(
@@ -396,9 +412,16 @@ def _require_collab_participant(session: dict[str, Any], actor: Actor) -> dict[s
 
 @router.post("/sessions", status_code=201)
 async def create_collab_session(
-    payload: SessionCreateRequest, actor: Actor = Depends(get_actor)
+    payload: SessionCreateRequest, request: Request, actor: Actor = Depends(get_actor)
 ) -> dict[str, Any]:
     ctx = get_context()
+    settings = ctx.settings
+    rate_limit.hit(
+        f"session-create:{rate_limit.client_ip(request)}",
+        limit=settings.max_sessions_created_per_hour,
+        window_seconds=3600,
+        message="Too many shared canvases were created from this connection. Try again later.",
+    )
     code = await collab.generate_session_code(ctx)
     owner_name = collab.clean_text(payload.ownerName or actor.display_name, 60) or "Session owner"
     profile = await ctx.repo.ensure_profile(
@@ -439,9 +462,15 @@ async def preview_collab_session(code: str) -> dict[str, Any]:
 
 @router.post("/sessions/{code}/join")
 async def join_collab_session(
-    code: str, payload: SessionJoinRequest, actor: Actor = Depends(get_actor)
+    code: str, payload: SessionJoinRequest, request: Request, actor: Actor = Depends(get_actor)
 ) -> dict[str, Any]:
     ctx = get_context()
+    rate_limit.hit(
+        f"session-join:{rate_limit.client_ip(request)}",
+        limit=ctx.settings.max_session_joins_per_minute,
+        window_seconds=60,
+        message="Too many join attempts. Wait a moment and try again.",
+    )
     session = await _session_or_404(code)
     name = collab.clean_text(payload.name, 60)
     if not name:
@@ -516,6 +545,12 @@ async def add_collab_contribution(
 ) -> dict[str, Any]:
     ctx = get_context()
     settings = ctx.settings
+    rate_limit.hit(
+        f"collab-upload:{actor.key}",
+        limit=settings.max_collab_uploads_per_hour,
+        window_seconds=3600,
+        message="Layer upload limit reached. Wait for the hour to reset and try again.",
+    )
     session = await _session_or_404(code)
     participant = _require_collab_participant(session, actor)
     if session.get("status") == "blending":
@@ -642,8 +677,23 @@ async def update_collab_settings(
 
 
 @router.post("/sessions/{code}/blend", status_code=202)
-async def blend_collab_session(code: str, actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+async def blend_collab_session(
+    code: str, request: Request, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
     ctx = get_context()
+    settings = ctx.settings
+    rate_limit.hit(
+        f"collab-blend:{actor.key}",
+        limit=settings.max_blends_per_hour,
+        window_seconds=3600,
+        message="BLEND ALL limit reached for this artist. Try again later.",
+    )
+    rate_limit.hit(
+        f"collab-blend-ip:{rate_limit.client_ip(request)}",
+        limit=max(6, settings.max_blends_per_hour * 2),
+        window_seconds=3600,
+        message="BLEND ALL limit reached for this connection. Try again later.",
+    )
     session = await _session_or_404(code)
     _require_collab_participant(session, actor)
     if session.get("status") == "blending":
@@ -672,6 +722,54 @@ async def blend_collab_session(code: str, actor: Actor = Depends(get_actor)) -> 
     )
     await dispatch_session_blend(ctx, session["code"])
     return collab.session_public(updated, actor)
+
+
+@router.get("/gallery")
+async def public_gallery(limit: int = Query(default=60, ge=1, le=120)) -> list[dict[str, Any]]:
+    """Public gallery of completed collaborative artworks only."""
+    ctx = get_context()
+    sessions = await ctx.repo.list_sessions(limit=1000)
+    asset_base = f"{ctx.settings.public_base_url}{ctx.settings.api_prefix}/gallery"
+    items: list[dict[str, Any]] = []
+    for session in sessions:
+        item = collab.gallery_public(session, asset_base)
+        if item is not None:
+            items.append(item)
+        if len(items) >= limit:
+            break
+    return items
+
+
+@router.get("/gallery/{gallery_id}/{kind}")
+async def public_gallery_asset(gallery_id: str, kind: str) -> Response:
+    """Serve completed artwork or its original canvas without exposing the
+    session code or internal storage path. Only ready final artworks appear."""
+    if kind not in ("artwork", "canvas"):
+        raise NotFoundError("Gallery asset not found.", code="gallery_not_found")
+    clean_id = "".join(ch for ch in gallery_id.lower() if ch in "0123456789abcdef")[:32]
+    if len(clean_id) != 16:
+        raise NotFoundError("Gallery asset not found.", code="gallery_not_found")
+    ctx = get_context()
+    sessions = await ctx.repo.list_sessions(limit=10000)
+    target = next((s for s in sessions if collab.gallery_public(s) and collab.gallery_id(s) == clean_id), None)
+    if target is None:
+        raise NotFoundError("Gallery asset not found.", code="gallery_not_found")
+    if kind == "artwork":
+        asset = target.get("finalArtwork") or {}
+    else:
+        asset = target.get("combinedCanvas") or {}
+    image_path = asset.get("imagePath") if isinstance(asset, dict) else None
+    if not image_path:
+        raise NotFoundError("Gallery asset not found.", code="gallery_not_found")
+    try:
+        data = await ctx.storage.get_bytes(image_path)
+    except Exception as exc:  # noqa: BLE001 - missing object maps to a safe 404
+        raise NotFoundError("Gallery asset not found.", code="gallery_not_found") from exc
+    return Response(
+        content=data,
+        media_type=asset.get("mimeType") or "image/png",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/contributors")

@@ -28,22 +28,22 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "THREADFORM — Where imagination becomes wearable",
+    default: "THREADFORM — Collaborative AI Textile Studio",
     template: "%s — THREADFORM",
   },
-  description: SITE.description,
+  description:
+    "THREADFORM is a collaborative AI textile studio. Draw together on one shared canvas, then let Gemini analyse the composition and Cloudflare FLUX create finished 2D textile artwork.",
   applicationName: SITE.name,
   keywords: [
-    "AI fashion",
-    "fashion technology",
-    "sketch to garment",
-    "garment preview",
-    "collaborative design",
-    "generative design",
+    "collaborative drawing",
+    "AI textile art",
+    "abstract textile design",
+    "projection mapping",
+    "generative art",
   ],
   openGraph: {
-    title: "THREADFORM — Where imagination becomes wearable",
-    description: SITE.description,
+    title: "THREADFORM — Collaborative AI Textile Studio",
+    description: "Draw together on one shared canvas and turn it into finished 2D textile artwork.",
     siteName: SITE.name,
     type: "website",
   },

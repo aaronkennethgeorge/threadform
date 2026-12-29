@@ -6,16 +6,19 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Menu, X } from "lucide-react";
 import { ButtonLink } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { isBackendConfigured } from "@/lib/api";
 
 const NAV_LINKS = [
-  { href: "/explore", label: "Explore" },
-  { href: "/studio", label: "Sketch Studio" },
-  { href: "/technology", label: "Technology" },
-  { href: "/about", label: "About" },
+  { href: "/studio", label: "Studio" },
+  { href: "/studio/collab", label: "Collaborate" },
+  { href: "/gallery", label: "Gallery" },
+  { href: "/admin", label: "Admin" },
 ] as const;
 
 function isActive(pathname: string, href: string): boolean {
+  if (href === "/studio/collab") {
+    return pathname === href || pathname.startsWith(`${href}/`) || pathname.startsWith("/studio/collab");
+  }
+  if (href === "/studio") return pathname === "/studio";
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -40,14 +43,14 @@ export function Navbar() {
       <header
         className={`fixed inset-x-0 top-0 z-50 border-b transition-colors duration-300 ${
           scrolled || menuOpen
-            ? "border-line bg-ink/85 backdrop-blur-md"
-            : "border-transparent bg-gradient-to-b from-ink/70 to-transparent"
+            ? "border-white/10 bg-[#09090c]/90 backdrop-blur-xl"
+            : "border-transparent bg-gradient-to-b from-[#09090c]/85 to-transparent"
         }`}
       >
-        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-6 px-5 md:h-20 md:px-10">
+        <div className="mx-auto flex h-16 max-w-[1800px] items-center justify-between gap-6 px-5 md:h-[72px] md:px-8">
           <Link
-            href="/"
-            aria-label="THREADFORM — home"
+            href="/studio/collab"
+            aria-label="THREADFORM — collaborative studio"
             className="group inline-flex items-baseline gap-1.5 text-bone"
           >
             <span className="text-[15px] font-semibold uppercase tracking-[0.34em] transition-colors group-hover:text-citron md:text-base">
@@ -58,7 +61,7 @@ export function Navbar() {
             </span>
           </Link>
 
-          <nav aria-label="Primary" className="hidden items-center gap-8 md:flex">
+          <nav aria-label="Primary" className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 lg:flex">
             {NAV_LINKS.map((link) => {
               const active = isActive(pathname, link.href);
               return (
@@ -66,19 +69,19 @@ export function Navbar() {
                   key={link.href}
                   href={link.href}
                   aria-current={active ? "page" : undefined}
-                  className={`font-mono text-[11px] uppercase tracking-[0.18em] transition-colors ${
-                    active ? "text-bone" : "text-bone-dim hover:text-bone"
+                  className={`rounded-full px-4 py-2 font-mono text-[10px] uppercase tracking-[0.16em] transition-all ${
+                    active ? "bg-bone text-ink" : "text-bone-dim hover:bg-white/[0.05] hover:text-bone"
                   }`}
                 >
-                  <span className={active ? "border-b border-citron pb-1" : "pb-1"}>{link.label}</span>
+                  {link.label}
                 </Link>
               );
             })}
           </nav>
 
-          <div className="hidden md:block">
-            <ButtonLink href="/studio" variant="secondary" size="sm">
-              Start sketching
+          <div className="hidden lg:block">
+            <ButtonLink href="/studio/collab" variant="secondary" size="sm" iconAfter={<ArrowUpRight size={13} />}>
+              Open canvas
             </ButtonLink>
           </div>
 
@@ -88,14 +91,14 @@ export function Navbar() {
             aria-expanded={menuOpen}
             aria-controls="mobile-menu"
             aria-label="Open menu"
-            className="inline-flex h-11 w-11 items-center justify-center border border-bone/20 text-bone transition-colors hover:border-bone md:hidden"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 text-bone transition-colors hover:border-bone lg:hidden"
           >
             <Menu size={18} aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      <Modal open={menuOpen} onClose={() => setMenuOpen(false)} title="Site menu" className="md:hidden">
+      <Modal open={menuOpen} onClose={() => setMenuOpen(false)} title="Site menu" className="lg:hidden">
         <div id="mobile-menu" className="flex h-full flex-col">
           <div className="flex items-center justify-between">
             <span className="eyebrow text-bone-dim">Menu</span>
@@ -103,13 +106,13 @@ export function Navbar() {
               type="button"
               onClick={() => setMenuOpen(false)}
               aria-label="Close menu"
-              className="inline-flex h-11 w-11 items-center justify-center border border-bone/20 text-bone transition-colors hover:border-bone"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 text-bone transition-colors hover:border-bone"
             >
               <X size={18} aria-hidden="true" />
             </button>
           </div>
 
-          <nav aria-label="Mobile" className="mt-14 flex flex-col">
+          <nav aria-label="Mobile" className="mt-10 flex flex-col">
             {NAV_LINKS.map((link, index) => {
               const active = isActive(pathname, link.href);
               return (
@@ -117,15 +120,11 @@ export function Navbar() {
                   key={link.href}
                   href={link.href}
                   aria-current={active ? "page" : undefined}
-                  className="group flex items-baseline justify-between border-b border-line py-5"
+                  className="group flex items-baseline justify-between border-b border-white/10 py-5"
                 >
                   <span className="flex items-baseline gap-4">
                     <span className="font-mono text-[10px] text-bone-faint">0{index + 1}</span>
-                    <span
-                      className={`display text-4xl transition-colors ${
-                        active ? "text-citron" : "text-bone group-hover:text-citron"
-                      }`}
-                    >
+                    <span className={`display text-4xl transition-colors ${active ? "text-citron" : "text-bone group-hover:text-citron"}`}>
                       {link.label}
                     </span>
                   </span>
@@ -135,15 +134,10 @@ export function Navbar() {
             })}
           </nav>
 
-          <div className="mt-auto pt-12">
-            <ButtonLink href="/studio" variant="primary" size="lg" className="w-full" iconAfter={<ArrowUpRight size={14} />}>
-              Start sketching
+          <div className="mt-auto pt-10">
+            <ButtonLink href="/studio/collab" variant="primary" size="lg" className="w-full" iconAfter={<ArrowUpRight size={14} />}>
+              Open shared canvas
             </ButtonLink>
-            <p className="mt-6 text-sm leading-relaxed text-bone-dim">
-              {isBackendConfigured
-                ? "Research prototype. The backend may run in mock mode (no AI) or live AI mode; every result is labelled."
-                : "Frontend-only prototype. No backend, AI generation or storage is connected on this site."}
-            </p>
           </div>
         </div>
       </Modal>

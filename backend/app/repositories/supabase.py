@@ -467,6 +467,17 @@ class SupabaseRepository:
         ).eq("code", data["code"]).execute()
         return data
 
+    async def list_sessions(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        db = await self._db()
+        rows = (
+            await db.table("collaboration_sessions")
+            .select("data")
+            .order("updated_at", desc=True)
+            .limit(max(1, min(limit, 2000)))
+            .execute()
+        ).data or []
+        return [row.get("data") for row in rows if isinstance(row.get("data"), dict)]
+
     # --------------------------------------------------------------- votes
     async def list_liked_sketch_ids(self, voter_key: str) -> list[str]:
         db = await self._db()

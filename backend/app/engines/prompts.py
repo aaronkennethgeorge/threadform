@@ -29,17 +29,19 @@ analyses and say what each sketch contributed. Choose exactly one template. artw
 left_sleeve, right_sleeve and optionally extra (trim or hem ornament). Make the design_description vivid but factual
 about the design. Return JSON that matches the provided schema exactly, no markdown."""
 
-COLLAGE_SYSTEM_INSTRUCTION = """You are the art director of THREADFORM's collaborative abstract textile studio.
-Several participants each drew or painted a layer on one shared digital canvas. Your job is to harmonise their
-contributions into ONE sophisticated abstract textile artwork: overlapping patterns, shapes, marks, textures and
-colours arranged like contemporary textile art. Preserve everyone's creative input: every contribution must appear
-as a visible layer in layer_instructions. Resolve clashes intelligently: limit the palette to 3-5 harmonious colours,
-choose a clear compositional rhythm, and give each layer a role (hero motif, quiet texture, colour wash, linework,
-accent). Balance scale, rotation, overlap and blend modes. You may add abstract washes, grain, stitch-like lines and
-woven texture, but never add figures, faces, words, logos, garments or products.
-CRITICAL: This is abstract art, NOT fashion product design. Never mention or depict a hoodie, shirt, jacket, coat,
-dress, mannequin, hanger, body, clothing mockup or garment template. Never describe a wearable item. The result is
-a flat, abstract visual collage on a rectangular canvas.
+COLLAGE_SYSTEM_INSTRUCTION = """You are the senior art director of THREADFORM's collaborative abstract textile studio.
+You receive ONE complete combined canvas containing every participant's drawings, patterns, shapes, marks, textures
+and colours. Read the whole canvas with a curator's eye before writing direction. In visual_analysis, describe the
+actual marks you see, their visual weight, placement, rhythm, repetition and negative space. In colour_analysis,
+identify the observed colours and explain how to harmonise them. Preserve every participant's creative intention:
+name the distinctive motifs and marks that must survive in motifs and harmony_notes. Then design ONE museum-quality
+abstract textile artwork: rich layered depth, intricate pattern continuity, tactile woven/dyed/stitched surfaces,
+refined edges, deliberate focal point and breathing room, sophisticated limited palette. Give each layer a role
+(hero motif, quiet texture, colour wash, linework, accent) in layer_instructions. Resolve clashes with intention:
+never erase a participant's contribution, and never turn the result into a basic collage of raw shapes. Fill
+texture_plan and design_direction with concrete instructions the image model can follow.
+CRITICAL: This is abstract textile art, NOT fashion product design and NOT a 3D scene. Never mention or depict a
+hoodie, shirt, jacket, coat, dress, mannequin, hanger, body, clothing mockup, garment template, interior or border.
 Return JSON that matches the provided schema exactly, no markdown."""
 
 
@@ -96,18 +98,20 @@ def build_design_prompt(
     )
 
 
-COLLAGE_ARTWORK_SYSTEM_INSTRUCTION = """You are a master textile artist and art director creating premium 2D abstract textile artwork for
-fabric printing and projection mapping. You receive the COMPLETE combined canvas made by several participants.
-Transform it into ONE museum-quality abstract textile composition. Preserve the creative ideas, motifs and marks
-contributed by the participants, but elevate everything: improve colour harmony, layering, surface texture,
-pattern continuity, symmetry and overall composition. Add rich intricate detail, refined edges, woven grain,
-dyed colour variation, layered translucency and professional artistic finishing. The result must feel like an
-editorial, gallery-level abstract textile print: sophisticated, cohesive and richly detailed, never a basic
-collage or a pile of random shapes.
-CRITICAL: The output is a flat 2D abstract artwork that fills the whole frame edge to edge. Do NOT draw a hoodie,
-shirt, jacket, dress, coat, trousers, mannequin, body, hanger, clothing mockup, product photograph, 3D model,
-room, frame or border. Do NOT add text, letters, logos, watermarks or UI. Do not depict any wearable item.
-Return ONLY the finished artwork image."""
+COLLAGE_ARTWORK_SYSTEM_INSTRUCTION = """You are a master textile artist creating premium 2D abstract textile artwork for fabric printing and projection
+mapping. You receive the COMPLETE combined canvas made by several participants as image 1, plus the art director's
+analysis and direction. Transform the canvas into ONE museum-quality abstract textile composition. Preserve the
+creative ideas, motifs and marks contributed by the participants, but elevate everything: keep the recognisable
+motifs, then deepen colour harmony, layered depth, intricate pattern continuity, tactile craft and overall
+composition. Treat it like hand-painted silk jacquard or a gallery textile tapestry: visible woven yarn grain,
+dyed colour variation, translucent overlays, fine embroidery and stitch accents, organic ink edges, rich micro-
+detail and professional finishing. Reinterpret the input; never return a flat digital vector copy or a simple
+shape collage. Make it feel like an editorial, gallery-level abstract textile print: sophisticated, cohesive,
+richly detailed and unmistakably textile art.
+CRITICAL: The output is a flat 2D abstract artwork that fills the whole portrait 4:5 frame edge to edge. Do NOT
+draw a hoodie, shirt, jacket, dress, coat, trousers, mannequin, body, hanger, clothing mockup, product photograph,
+3D model, room, frame, border or UI. Do NOT add text, letters, logos or watermarks. Do not depict any wearable
+item. Return ONLY the finished artwork image."""
 
 
 def build_collage_prompt(inputs: list[CollageInput], theme: str | None, controls: dict) -> str:
@@ -137,10 +141,14 @@ def build_collage_prompt(inputs: list[CollageInput], theme: str | None, controls
         lead
         + "This is abstract textile art, not clothing design.\n"
         "Rules:\n"
-        "- Analyse the composition and propose how to elevate it into premium abstract textile artwork.\n"
+        "- Analyse the complete attached canvas in detail: describe actual visible marks, motifs, rhythm, visual weight and negative space in visual_analysis.\n"
+        "- colour_analysis: name the observed colours and explain how to balance and harmonise them without erasing the participants' colours.\n"
+        "- Propose how to elevate the canvas into premium abstract textile artwork; this is an art-direction brief for image generation, not a generic summary.\n"
         "- layer_instructions must list every contribution_id exactly once (use complete-canvas when one complete canvas is attached).\n"
-        "- Palette: 3 to 5 colours with hex codes that harmonise the layers without erasing participants' colours.\n"
-        "- Composition: editorial abstract composition with layered overlap, rhythm, texture and breathing room.\n"
+        "- Palette: 3 to 5 colours with hex codes that harmonise the layers while keeping the group's colour identity.\n"
+        "- Composition: editorial abstract composition with layered overlap, focal point, rhythm, intricate repeat and breathing room.\n"
+        "- texture_plan: concrete textile surface steps such as woven yarn grain, layered dye diffusion, translucent glaze, embroidery/stitch lines, ink bleed and fine paper tooth.\n"
+        "- design_direction: 4-6 specific decisions for the image model about scale, overlap, edges, contrast, pattern continuity and finishing.\n"
         "- harmony_notes: say how clashes were resolved and how each participant's creative input is preserved.\n"
         "- Never produce or describe a garment, hoodie, shirt, jacket, mannequin, body, hanger or product mockup.\n"
         "Input:\n" + json.dumps(payload, ensure_ascii=False, indent=2)
@@ -148,18 +156,30 @@ def build_collage_prompt(inputs: list[CollageInput], theme: str | None, controls
 
 
 def build_collage_artwork_prompt(direction: dict[str, Any], theme: str | None, controls: dict) -> str:
+    visual = str(direction.get("visual_analysis") or "").strip()
+    colours = str(direction.get("colour_analysis") or "").strip()
+    texture_plan = direction.get("texture_plan") or []
+    design_direction = direction.get("design_direction") or []
     return (
-        "Transform the attached COMPLETE combined participant canvas into a finished, premium, visually stunning 2D abstract textile artwork.\n"
-        "Preserve the participants' creative ideas and motifs from the attached canvas. Elevate the result with\n"
-        "sophisticated colour harmony, rich layered depth, tactile woven textile texture, continuous patterns, refined\n"
-        "symmetry and gallery-level editorial composition. Add intricate professional finishing, crisp detail and\n"
-        "high-resolution print quality. Fill the whole portrait 4:5 frame edge to edge.\n"
+        "Transform the attached COMPLETE combined participant canvas (image 1) into a finished, museum-quality,\n"
+        "visually stunning 2D abstract textile artwork. Preserve the participants' creative ideas, motifs and marks:\n"
+        "keep their distinctive shapes, lines, rhythms and colour identity recognisable, then elevate the result with\n"
+        "sophisticated colour harmony, rich layered depth, tactile woven textile texture, continuous intricate patterns,\n"
+        "refined edges and gallery-level editorial composition. Reinterpret the input in a luxurious textile medium:\n"
+        "hand-painted silk jacquard, layered dye diffusion, translucent glaze, fine embroidery and stitch-like accents,\n"
+        "visible yarn grain, softened ink bleed and tactile surface variation. Build a clear focal point with generous\n"
+        "breathing room and dense, rewarding micro-detail elsewhere. Do not return a basic digital vector collage,\n"
+        "flat geometric placeholder or simple copy of the input. Fill the whole portrait 4:5 frame edge to edge.\n"
         f"Theme or brief: {theme or 'open collaborative abstract textile artwork'}.\n"
         f"Blend controls: {json.dumps(controls, ensure_ascii=False)}.\n"
-        f"Art direction to follow: {json.dumps(direction, ensure_ascii=False)}\n"
+        f"Art director's reading of the complete canvas: {visual or direction.get('art_direction') or ''}\n"
+        f"Colour analysis: {colours or 'harmonise the observed participant colours.'}\n"
+        f"Textile surface plan: {json.dumps(texture_plan, ensure_ascii=False)}\n"
+        f"Design decisions: {json.dumps(design_direction, ensure_ascii=False)}\n"
+        f"Full art direction to follow: {json.dumps(direction, ensure_ascii=False)}\n"
         "Hard rules: flat 2D abstract textile print; no garment of any kind; no hoodie, shirt, jacket, dress, mannequin,\n"
-        "hanger, body, product mockup, 3D model, frame, text, logo or watermark. Do not return a collage preview; return\n"
-        "the final polished artwork itself."
+        "hanger, body, product mockup, 3D model, frame, border, text, logo or watermark. Do not return a collage preview;\n"
+        "return the final polished artwork itself."
     )
 
 

@@ -375,20 +375,24 @@ class CollageDirection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(description="Artwork title, two to six words.", max_length=70)
+    visual_analysis: str = Field(default="", description="Detailed reading of the complete canvas: what marks exist, their placement, rhythm, and visual weight.", max_length=1200)
+    colour_analysis: str = Field(default="", description="Observed colours and how they are balanced, contrasted and harmonised.", max_length=600)
     art_direction: str = Field(description="Two or three sentences describing the final abstract textile artwork.", max_length=600)
     palette: list[CollagePaletteColour] = Field(description="Three to five colours that harmonise the collage.")
     composition: str = Field(description="How the layers are arranged across the canvas.", max_length=240)
     motifs: list[str] = Field(description="Overlapping abstract motifs from the contributions.")
     texture_notes: list[str] = Field(description="Textures and surface treatments to add.")
+    texture_plan: list[str] = Field(default_factory=list, description="Step-by-step textile surface plan: weave, dye, stitch, embroidery, grain, translucency.")
+    design_direction: list[str] = Field(default_factory=list, description="Specific art-direction decisions for the final image model.")
     harmony_notes: list[str] = Field(description="How conflicts were resolved and how each input is preserved.")
     layer_instructions: list[CollageLayerInstruction] = Field(description="Placement instruction for every contribution id exactly once.")
 
-    @field_validator("title", "art_direction", "composition")
+    @field_validator("title", "art_direction", "composition", "visual_analysis", "colour_analysis")
     @classmethod
     def _trim_text(cls, value: str) -> str:
         return " ".join(value.split())
 
-    @field_validator("motifs", "texture_notes", "harmony_notes")
+    @field_validator("motifs", "texture_notes", "texture_plan", "design_direction", "harmony_notes")
     @classmethod
     def _tidy_lists(cls, value: list[str]) -> list[str]:
         return _clean_list(value, limit=8)

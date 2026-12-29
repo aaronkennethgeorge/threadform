@@ -69,6 +69,16 @@ class Settings(BaseSettings):
 
     # ----------------------------------------------------------------- auth
     require_auth: bool = False
+    # Server-side admin access. Set ADMIN_DASHBOARD_TOKEN to a long random
+    # secret for the secure admin dashboard login, or set ADMIN_EMAILS to a
+    # comma-separated allowlist of Supabase Auth emails whose app_metadata.role
+    # is not required. A Supabase user with app_metadata.role == "admin" is
+    # also accepted. Admin checks are always enforced by the backend; the
+    # frontend route is never trusted for authorization.
+    admin_dashboard_token: str | None = None
+    admin_emails: str = ""
+    max_admin_auth_failures: int = 10
+    admin_auth_window_seconds: int = 300
 
     # ------------------------------------------------------------- Supabase
     supabase_url: str | None = None
@@ -94,6 +104,10 @@ class Settings(BaseSettings):
     max_uploads_per_hour: int = 30
     fusion_dedupe_minutes: int = 30
     max_text_chars: int = 600
+    max_sessions_created_per_hour: int = 30
+    max_session_joins_per_minute: int = 30
+    max_blends_per_hour: int = 12
+    max_collab_uploads_per_hour: int = 60
 
     # ----------------------------------------------------------------- costs
     # Optional unit prices used only to ESTIMATE spend from usage metadata.
@@ -129,6 +143,14 @@ class Settings(BaseSettings):
     @property
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def admin_emails_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.admin_emails.split(",") if item.strip()]
+
+    @property
+    def admin_configured(self) -> bool:
+        return bool((self.admin_dashboard_token or "").strip() or self.admin_emails_list)
 
     @property
     def gemini_configured(self) -> bool:

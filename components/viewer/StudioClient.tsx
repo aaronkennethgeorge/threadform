@@ -1,9 +1,10 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Download, Sparkles } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Download, Sparkles } from "lucide-react";
 import { SketchStudio } from "@/components/studio/SketchStudio";
 import { FusionPanel } from "@/components/viewer/FusionPanel";
 import { GarmentInfo } from "@/components/viewer/GarmentInfo";
@@ -110,6 +111,23 @@ export function StudioClient({ garments, sketches, initialGarmentId }: StudioCli
           Sketch front and back views on the canvas. Gemini reads your drawings, designs a blueprint, and Blender
           builds the preview. Manage every design and its source sketches in one place.
         </p>
+      </div>
+
+      <div className="mt-8 flex flex-col gap-4 rounded-[24px] border border-[#8f7bff]/30 bg-gradient-to-r from-[#8f7bff]/[0.12] via-[#14131d] to-transparent p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div>
+          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#c4b5fd]">New — collaborative textile studio</p>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-bone-dim">
+            Draw, add patterns, textures and colour together on one shared canvas. BLEND ALL sends the complete
+            canvas to Gemini for premium 2D abstract textile artwork.
+          </p>
+        </div>
+        <Link
+          href="/studio/collab"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#8f7bff]/60 bg-[#8f7bff]/15 px-4 py-3 font-mono text-[10px] uppercase tracking-[0.14em] text-bone transition-colors hover:bg-[#8f7bff]/30"
+        >
+          Open collaborative studio
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </Link>
       </div>
 
       <div className="mt-10">

@@ -46,6 +46,7 @@ function backendImageSettings() {
 const { patterns: imagePatterns, allowLocal: backendOnLocalNetwork } = backendImageSettings();
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   reactStrictMode: true,
   images: {
     // Sketches and garment stills are local, pre-sized assets in /public/images.
@@ -56,8 +57,51 @@ const nextConfig: NextConfig = {
     // It is only enabled when NEXT_PUBLIC_API_BASE_URL points at such a host.
     dangerouslyAllowLocalIP: backendOnLocalNetwork,
   },
-  async headers() {
+  async redirects() {
     return [
+      { source: "/explore", destination: "/gallery", permanent: false },
+      { source: "/submit", destination: "/studio", permanent: false },
+      { source: "/about", destination: "/studio/collab", permanent: false },
+      { source: "/technology", destination: "/studio/collab", permanent: false },
+    ];
+  },
+  async headers() {
+    const apiOrigin = (() => {
+      try {
+        return process.env.NEXT_PUBLIC_API_BASE_URL
+          ? new URL(process.env.NEXT_PUBLIC_API_BASE_URL).origin
+          : "";
+      } catch {
+        return "";
+      }
+    })();
+    const csp = [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self' data:",
+      "img-src 'self' data: blob: https:",
+      `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ""}`,
+      "media-src 'self' blob:",
+      "worker-src 'self' blob:",
+    ].join("; ");
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+          { key: "Content-Security-Policy", value: csp },
+        ],
+      },
       {
         source: "/models/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }],

@@ -218,6 +218,193 @@ def session_public(session: dict[str, Any], actor: Actor | None = None) -> dict[
     }
 
 
+def admin_session_summary(session: dict[str, Any]) -> dict[str, Any]:
+    """Compact, non-sensitive summary for the admin dashboard list."""
+    final = session.get("finalArtwork") if isinstance(session.get("finalArtwork"), dict) else None
+    combined = session.get("combinedCanvas") if isinstance(session.get("combinedCanvas"), dict) else None
+    harmonisation = session.get("harmonisation") if isinstance(session.get("harmonisation"), dict) else None
+    return {
+        "code": session.get("code"),
+        "title": session.get("title") or "Untitled textile artwork",
+        "brief": session.get("brief") or "",
+        "ownerName": session.get("ownerName") or "Session owner",
+        "status": session.get("status") or "collecting",
+        "mode": session.get("mode") or "mock",
+        "createdAt": session.get("createdAt"),
+        "updatedAt": session.get("updatedAt"),
+        "blendedAt": session.get("blendedAt"),
+        "participantCount": len(session.get("participants") or []),
+        "contributionCount": len(session.get("contributions") or []),
+        "hasCombinedCanvas": bool(combined),
+        "hasFinalArtwork": bool(final),
+        "artworkStale": bool(session.get("artworkStale")),
+        "blendStage": session.get("blendStage"),
+        "blendErrorCode": session.get("blendErrorCode"),
+        "blendError": (session.get("blendError") or "")[:400] or None,
+        "blendVersion": int(session.get("blendVersion") or 0),
+        "artworkTitle": (final or {}).get("title") or (harmonisation or {}).get("title") or "",
+        "artworkModel": (final or {}).get("model") or (harmonisation or {}).get("artworkModel") or "",
+        "analysisModel": (harmonisation or {}).get("analysisModel") or "",
+        "artworkMode": (final or {}).get("harmonisationMode") or "",
+        "finalArtworkUrl": (final or {}).get("url") or "",
+        "combinedCanvasUrl": (combined or {}).get("url") or "",
+        "historyCount": len(session.get("artworkHistory") or []),
+    }
+
+
+def admin_session_detail(session: dict[str, Any]) -> dict[str, Any]:
+    """Complete workflow view for an authorized administrator.
+
+    Actor keys, guest identifiers, email addresses and internal contributor
+    identifiers are deliberately omitted. Images, Gemini's analysis and the
+    final artwork are kept separate so the full journey can be inspected.
+    """
+    raw_contributions = list(session.get("contributions") or [])
+    counts: dict[str, int] = {}
+    for item in raw_contributions:
+        key = item.get("actorKey") or ""
+        counts[key] = counts.get(key, 0) + 1
+    participants = []
+    for item in session.get("participants") or []:
+        actor_key = item.get("actorKey") or ""
+        submitted = counts.get(actor_key, 0)
+        participants.append(
+            {
+                "id": item.get("id") or public_participant_id(actor_key),
+                "name": item.get("name") or "Guest artist",
+                "role": item.get("role") or "participant",
+                "isOwner": item.get("role") == "owner",
+                "joinedAt": item.get("joinedAt"),
+                "lastSeenAt": item.get("lastSeenAt"),
+                "online": _is_online(item.get("lastSeenAt")),
+                "contributionCount": submitted,
+                "status": "contributed" if submitted > 0 else "not_contributed",
+            }
+        )
+    contributions = []
+    for index, item in enumerate(raw_contributions):
+        contributions.append(
+            {
+                "id": item.get("id"),
+                "number": index + 1,
+                "participantId": item.get("participantId") or "",
+                "participantName": item.get("participantName") or "Guest artist",
+                "imageUrl": item.get("imageUrl") or "",
+                "mimeType": item.get("mimeType") or "image/png",
+                "width": int(item.get("width") or 0),
+                "height": int(item.get("height") or 0),
+                "note": item.get("note") or "",
+                "opacity": int(item.get("opacity") if item.get("opacity") is not None else 100),
+                "intensity": int(item.get("intensity") if item.get("intensity") is not None else 100),
+                "createdAt": item.get("createdAt") or "",
+            }
+        )
+    combined = session.get("combinedCanvas") if isinstance(session.get("combinedCanvas"), dict) else None
+    combined_public = None
+    if combined:
+        combined_public = {
+            "url": combined.get("url") or "",
+            "width": combined.get("width") or COMBINED_WIDTH,
+            "height": combined.get("height") or COMBINED_HEIGHT,
+            "createdAt": combined.get("createdAt"),
+            "version": combined.get("version") or 1,
+        }
+    harmonisation = session.get("harmonisation") if isinstance(session.get("harmonisation"), dict) else None
+    history = [entry for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
+    history_out = []
+    for entry in history:
+        history_out.append(
+            {
+                "version": entry.get("version"),
+                "title": entry.get("title") or "",
+                "imageUrl": entry.get("imageUrl") or entry.get("url") or "",
+                "width": entry.get("width") or 0,
+                "height": entry.get("height") or 0,
+                "fileSize": entry.get("fileSize") or 0,
+                "createdAt": entry.get("createdAt"),
+                "harmonisationMode": entry.get("harmonisationMode") or "",
+                "model": entry.get("model") or "",
+                "artDirection": entry.get("artDirection") or "",
+            }
+        )
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update(session.get("blendSettings") or {})
+    return {
+        "code": session.get("code"),
+        "title": session.get("title") or "Untitled textile artwork",
+        "brief": session.get("brief") or "",
+        "ownerName": session.get("ownerName") or "Session owner",
+        "status": session.get("status") or "collecting",
+        "mode": session.get("mode") or "mock",
+        "createdAt": session.get("createdAt"),
+        "updatedAt": session.get("updatedAt"),
+        "blendStartedAt": session.get("blendStartedAt"),
+        "blendedAt": session.get("blendedAt"),
+        "blendSettings": settings,
+        "blendStage": session.get("blendStage"),
+        "blendError": session.get("blendError"),
+        "blendErrorCode": session.get("blendErrorCode"),
+        "blendVersion": int(session.get("blendVersion") or 0),
+        "artworkStale": bool(session.get("artworkStale")),
+        "participantCount": len(participants),
+        "contributionCount": len(contributions),
+        "participants": participants,
+        "contributions": contributions,
+        "combinedCanvas": combined_public,
+        "geminiAnalysis": harmonisation,
+        "finalArtwork": _public_final(session.get("finalArtwork")),
+        "artworkHistory": history_out,
+    }
+
+
+def gallery_id(session: dict[str, Any]) -> str:
+    final = session.get("finalArtwork") if isinstance(session.get("finalArtwork"), dict) else {}
+    return hashlib.sha256(f"gallery:{session.get('code')}:{final.get('version')}".encode()).hexdigest()[:16]
+
+
+def gallery_public(session: dict[str, Any], asset_base: str = "/api/v1/gallery") -> dict[str, Any] | None:
+    """Public completed artwork for the gallery. Never exposes session codes,
+    participant identities, notes, storage paths or private workflow details.
+    Images are served through opaque public gallery asset endpoints, so the
+    session code embedded in storage paths does not leak."""
+    final = session.get("finalArtwork") if isinstance(session.get("finalArtwork"), dict) else None
+    if not final or not final.get("url"):
+        return None
+    combined = session.get("combinedCanvas") if isinstance(session.get("combinedCanvas"), dict) else None
+    gid = gallery_id(session)
+    base = asset_base.rstrip("/")
+    return {
+        "id": gid,
+        "title": final.get("title") or session.get("title") or "Untitled textile artwork",
+        "brief": session.get("brief") or "",
+        "createdAt": final.get("createdAt") or session.get("updatedAt"),
+        "version": final.get("version") or 1,
+        "participantCount": len(session.get("participants") or []),
+        "contributionCount": len(session.get("contributions") or []),
+        "artwork": {
+            "url": f"{base}/{gid}/artwork",
+            "width": final.get("width") or 0,
+            "height": final.get("height") or 0,
+            "mimeType": final.get("mimeType") or "image/png",
+            "fileSize": final.get("fileSize") or 0,
+            "model": final.get("model") or "",
+            "artDirection": final.get("artDirection") or "",
+            "version": final.get("version") or 1,
+            "createdAt": final.get("createdAt"),
+        },
+        "combinedCanvas": (
+            {
+                "url": f"{base}/{gid}/canvas",
+                "width": combined.get("width") or COMBINED_WIDTH,
+                "height": combined.get("height") or COMBINED_HEIGHT,
+                "version": combined.get("version") or 1,
+            }
+            if combined and combined.get("url")
+            else None
+        ),
+    }
+
+
 def session_preview(session: dict[str, Any]) -> dict[str, Any]:
     return {
         "code": session["code"],
@@ -463,8 +650,11 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
             "imageUrl": final_url,
             "width": final_width,
             "height": final_height,
+            "fileSize": len(final_bytes),
             "createdAt": finished_at,
             "harmonisationMode": harmonisation_mode,
+            "model": artwork_model,
+            "artDirection": direction.art_direction,
         }
         history = [entry for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
         history.append(catalogue_entry)

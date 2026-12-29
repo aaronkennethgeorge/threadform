@@ -15,6 +15,7 @@ still performs the text/vision art direction and structured analysis.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import io
@@ -139,20 +140,39 @@ async def generate_cloudflare_collage_artwork(
     owns_client = client is None
     http_client = client or httpx.AsyncClient(timeout=timeout)
     try:
-        try:
-            response = await http_client.post(url, headers=headers, data=data, files=files)
-        except httpx.TimeoutException as exc:
+        response: httpx.Response | None = None
+        for attempt in range(2):
+            try:
+                response = await http_client.post(url, headers=headers, data=data, files=files)
+            except httpx.TimeoutException as exc:
+                if attempt == 0:
+                    await asyncio.sleep(2.0)
+                    continue
+                raise ProviderError(
+                    "Cloudflare Workers AI timed out while creating the textile artwork. "
+                    "Your layers and combined canvas are saved. Retry BLEND ALL when ready.",
+                    code="image_timeout",
+                ) from exc
+            except httpx.HTTPError as exc:
+                if attempt == 0:
+                    await asyncio.sleep(2.0)
+                    continue
+                raise ProviderError(
+                    f"Cloudflare Workers AI could not be reached: {str(exc)[:160]}. "
+                    "Your layers and combined canvas are saved. Retry BLEND ALL when ready.",
+                    code="image_request_failed",
+                ) from exc
+            # Retry only temporary server failures with a short backoff. HTTP 429
+            # is never retried: it means the daily allowance is exhausted.
+            if response.status_code in (500, 502, 503, 504) and attempt == 0:
+                await asyncio.sleep(2.0)
+                continue
+            break
+        if response is None:
             raise ProviderError(
-                "Cloudflare Workers AI timed out while creating the textile artwork. "
-                "Your layers and combined canvas are saved. Retry BLEND ALL when ready.",
-                code="image_timeout",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise ProviderError(
-                f"Cloudflare Workers AI could not be reached: {str(exc)[:160]}. "
-                "Your layers and combined canvas are saved. Retry BLEND ALL when ready.",
+                "Cloudflare Workers AI did not return a response. Your layers and combined canvas are saved.",
                 code="image_request_failed",
-            ) from exc
+            )
     finally:
         if owns_client:
             await http_client.aclose()
