@@ -6,7 +6,12 @@ Run with:
 
 from __future__ import annotations
 
+import asyncio
+import faulthandler
 import logging
+import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -21,11 +26,23 @@ from app.api.admin_routes import router as admin_router
 from app.api.routes import health_payload
 from app.api.routes import router as api_router
 from app.config import get_settings
-from app.context import AppContext, build_context, initialise_context, set_context
+from app.context import AppContext, build_context, initialise_context, set_context, shutdown_context
 from app.errors import AppError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("threadform.main")
+
+
+def _request_id(request: Request) -> str:
+    value = getattr(request.state, "request_id", None)
+    return str(value) if value else "-"
+
+
+def _safe_request_id(value: str | None) -> str:
+    clean = (value or "").strip()[:64]
+    if clean and all(ch.isalnum() or ch in "-_." for ch in clean):
+        return clean
+    return uuid.uuid4().hex[:16]
 
 
 def create_app(context_override: AppContext | None = None) -> FastAPI:
@@ -33,14 +50,56 @@ def create_app(context_override: AppContext | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        started = time.monotonic()
+        pid = os.getpid()
         ctx = context_override or build_context(settings)
-        await initialise_context(ctx)
-        set_context(ctx)
-        app.state.ctx = ctx
+        logger.info(
+            "startup event=startup pid=%s version=%s environment=%s mode=%s database=%s storage=%s require_auth=%s",
+            pid,
+            __version__,
+            settings.environment,
+            ctx.mode,
+            ctx.repo.backend_name,
+            ctx.storage.backend_name,
+            settings.require_auth,
+        )
+        try:
+            await initialise_context(ctx)
+            set_context(ctx)
+            app.state.ctx = ctx
+            try:
+                faulthandler.enable()
+            except Exception:  # noqa: BLE001 - optional crash traceback on fatal signals
+                pass
+            loop = asyncio.get_running_loop()
+            previous_handler = loop.get_exception_handler()
+
+            def _asyncio_error(_loop: asyncio.AbstractEventLoop, context: dict) -> None:
+                exc = context.get("exception")
+                logger.error(
+                    "crash event=asyncio_unhandled error_type=%s error=%s",
+                    type(exc).__name__ if exc else "unknown",
+                    str(exc)[:200] if exc else str(context.get("message", ""))[:200],
+                )
+                if previous_handler is not None:
+                    previous_handler(_loop, context)
+
+            loop.set_exception_handler(_asyncio_error)
+        except Exception:
+            logger.exception("startup event=startup_failed pid=%s", pid)
+            raise
         try:
             yield
         finally:
-            set_context(None)
+            try:
+                await shutdown_context(ctx)
+            finally:
+                set_context(None)
+                logger.info(
+                    "shutdown event=shutdown pid=%s uptime_seconds=%.1f",
+                    pid,
+                    time.monotonic() - started,
+                )
 
     app = FastAPI(
         title="THREADFORM API",
@@ -61,6 +120,36 @@ def create_app(context_override: AppContext | None = None) -> FastAPI:
         expose_headers=["Retry-After"],
         max_age=600,
     )
+
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):
+        request_id = _safe_request_id(request.headers.get("x-request-id"))
+        request.state.request_id = request_id
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "request_failed request_id=%s method=%s path=%s duration_ms=%.1f",
+                request_id,
+                request.method,
+                request.url.path,
+                (time.monotonic() - started) * 1000,
+            )
+            raise
+        response.headers.setdefault("X-Request-Id", request_id)
+        path = request.url.path
+        log = logger.debug if path == "/health" else logger.info
+        # Never log query strings, headers, bodies or credentials here.
+        log(
+            "request_completed request_id=%s method=%s path=%s status=%s duration_ms=%.1f",
+            request_id,
+            request.method,
+            path,
+            response.status_code,
+            (time.monotonic() - started) * 1000,
+        )
+        return response
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -89,7 +178,16 @@ def create_app(context_override: AppContext | None = None) -> FastAPI:
     app.mount("/media", StaticFiles(directory=str(settings.media_dir), check_dir=False), name="media")
 
     @app.exception_handler(AppError)
-    async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
+    async def _app_error(request: Request, exc: AppError) -> JSONResponse:
+        if exc.status_code >= 500:
+            logger.error(
+                "app_error request_id=%s method=%s path=%s status=%s code=%s",
+                _request_id(request),
+                request.method,
+                request.url.path,
+                exc.status_code,
+                exc.code,
+            )
         headers = {"Retry-After": "60"} if exc.status_code == 429 else None
         return JSONResponse(
             status_code=exc.status_code,
@@ -98,7 +196,7 @@ def create_app(context_override: AppContext | None = None) -> FastAPI:
         )
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
         if errors:
             first = errors[0]
@@ -109,8 +207,15 @@ def create_app(context_override: AppContext | None = None) -> FastAPI:
         return JSONResponse(status_code=422, content={"code": "validation_error", "message": message})
 
     @app.exception_handler(Exception)
-    async def _unhandled_error(_request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled server error: %s", exc)
+    async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "server_error request_id=%s method=%s path=%s error_type=%s error=%s",
+            _request_id(request),
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
         return JSONResponse(
             status_code=500, content={"code": "internal_error", "message": "Something went wrong on the server."}
         )

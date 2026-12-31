@@ -80,13 +80,20 @@ def reset() -> None:
 def client_ip(request) -> str:
     """Return a stable client identifier for throttling.
 
-    The hosting proxy sets X-Forwarded-For. Use the left-most public address,
-    falling back to the socket address. Forwarded values are only used as a
-    throttling hint, never for authorization.
+    The production host sits behind Cloudflare, which sets and overwrites
+    CF-Connecting-IP. Use that first. Otherwise use the right-most value in
+    X-Forwarded-For (the address added by the closest trusted proxy). The
+    left-most value can be invented by the caller and would let a client bypass
+    IP throttles. Forwarded values are only a throttling hint, never used for
+    authorization.
     """
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    headers = getattr(request, "headers", {}) or {}
+    cf_ip = (headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip[:80]
+    forwarded = [part.strip() for part in (headers.get("x-forwarded-for") or "").split(",") if part.strip()]
     if forwarded:
-        return forwarded[:80]
+        return forwarded[-1][:80]
     client = getattr(request, "client", None)
     host = getattr(client, "host", None)
     return str(host or "unknown")[:80]

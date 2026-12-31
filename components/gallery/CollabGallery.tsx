@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Download, Eye, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
-import { ApiError, getGallery } from "@/lib/api";
+import { ApiError, fetchWithTimeoutResponse, getGallery } from "@/lib/api";
+import { SafeImage } from "@/components/ui/SafeImage";
+import { logSafe } from "@/lib/resilience";
 import type { GalleryArtwork } from "@/lib/types";
 
 function errorText(error: unknown, fallback: string): string {
@@ -19,7 +21,7 @@ function formatBytes(bytes: number): string {
 }
 
 async function downloadImage(url: string, filename: string) {
-  const response = await fetch(url);
+  const response = await fetchWithTimeoutResponse(url, 25000);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -38,15 +40,20 @@ export function CollabGallery() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<GalleryArtwork | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setItems(await getGallery());
+      const next = await getGallery();
+      hasLoadedRef.current = true;
+      setItems(next);
     } catch (err) {
-      setError(errorText(err, "The gallery could not be loaded."));
-      setItems([]);
+      const message = errorText(err, "The gallery could not be loaded.");
+      // Keep the last loaded artwork on screen during a temporary outage.
+      setError(hasLoadedRef.current ? `${message} Showing the last loaded artwork.` : message);
+      logSafe("gallery.load_failed", { status: err instanceof ApiError ? err.status : 0 });
     } finally {
       setLoading(false);
     }
@@ -91,9 +98,10 @@ export function CollabGallery() {
           <button
             type="button"
             onClick={() => void load()}
-            className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.03] px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim transition-colors hover:border-white/40 hover:text-bone"
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.03] px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim transition-colors hover:border-white/40 hover:text-bone disabled:opacity-50"
           >
-            <RefreshCw size={13} aria-hidden="true" />
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} aria-hidden="true" />
             Refresh
           </button>
           <Link
@@ -106,12 +114,13 @@ export function CollabGallery() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-bone-dim">
           <Loader2 size={18} className="animate-spin" aria-hidden="true" />
           Loading completed artwork…
         </div>
-      ) : error ? (
+      ) : null}
+      {error ? (
         <div role="alert" className="mt-10 rounded-2xl border border-[#e0856c]/45 bg-[#e0856c]/[0.08] p-6 text-sm leading-relaxed text-[#f6d3c8]">
           <p>{error}</p>
           <button
@@ -122,7 +131,8 @@ export function CollabGallery() {
             Try again
           </button>
         </div>
-      ) : items.length === 0 ? (
+      ) : null}
+      {!loading && !error && items.length === 0 ? (
         <div className="mt-12 rounded-[28px] border border-dashed border-white/15 bg-white/[0.02] p-10 text-center">
           <Sparkles size={24} aria-hidden="true" className="mx-auto text-[#c4b5fd]" />
           <p className="mt-4 font-serif text-3xl text-bone">The first finished piece is waiting to be made.</p>
@@ -137,7 +147,8 @@ export function CollabGallery() {
             <ArrowUpRight size={13} aria-hidden="true" />
           </Link>
         </div>
-      ) : (
+      ) : null}
+      {items.length > 0 ? (
         <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((item) => (
             <article
@@ -154,10 +165,10 @@ export function CollabGallery() {
                 aria-label={`Inspect ${item.title}`}
               >
                 <div className="relative aspect-[4/5] overflow-hidden bg-paper">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                  <SafeImage
                     src={item.artwork.url}
                     alt={item.title}
+                    fallbackLabel="Artwork could not be loaded"
                     loading="lazy"
                     className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
                   />
@@ -199,7 +210,7 @@ export function CollabGallery() {
             </article>
           ))}
         </div>
-      )}
+      ) : null}
 
       {selected ? (
         <div
@@ -249,10 +260,10 @@ export function CollabGallery() {
                 </div>
                 <div className="overflow-hidden rounded-[22px] border border-white/10 bg-paper">
                   {selected.combinedCanvas ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <SafeImage
                       src={selected.combinedCanvas.url}
                       alt={`Original combined canvas for ${selected.title}`}
+                      fallbackLabel="Original canvas could not be loaded"
                       className="block aspect-[4/5] w-full object-contain"
                     />
                   ) : (
@@ -274,10 +285,10 @@ export function CollabGallery() {
                   </button>
                 </div>
                 <div className="overflow-hidden rounded-[22px] border border-white/10 bg-[#09090c] p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                  <SafeImage
                     src={selected.artwork.url}
                     alt={`Final artwork for ${selected.title}`}
+                    fallbackLabel="Final artwork could not be loaded"
                     className="block aspect-[4/5] w-full rounded-[16px] object-cover"
                   />
                 </div>

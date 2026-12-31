@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -25,12 +27,28 @@ from app.schemas import (
 from app.serializers import contributor_public, garment_public, job_public, sketch_public
 from app.services import collaboration as collab
 from app.services import rate_limit
-from app.services.dispatch import dispatch_fusion_job, dispatch_session_blend, dispatch_sketch_analysis
+from app.services.dispatch import (
+    dispatch_fusion_job,
+    dispatch_session_blend,
+    dispatch_sketch_analysis,
+    pending_background_tasks,
+)
 from app.services.images import validate_image_bytes
 from app.services.pipeline import idempotency_key
 
 logger = logging.getLogger("threadform.api")
 router = APIRouter()
+_STARTED_AT = time.monotonic()
+
+
+def _current_rss_mb() -> float | None:
+    """Current process memory (Linux only). Used by /health for monitoring."""
+    try:
+        with open("/proc/self/statm", "r", encoding="ascii") as statm:
+            resident_pages = int(statm.read().split()[1])
+        return round(resident_pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024), 1)
+    except Exception:  # noqa: BLE001 - not Linux or procfs unavailable
+        return None
 
 CATEGORY_LABEL = {
     "outerwear": "outerwear",
@@ -59,6 +77,14 @@ def _clean_text(value: str | None, max_len: int) -> str:
     return " ".join((value or "").split())[:max_len]
 
 
+async def _delete_stored(ctx: Any, path: str) -> None:
+    """Best-effort removal of an uploaded object after a failed database write."""
+    try:
+        await ctx.storage.delete_bytes(path)
+    except Exception:  # noqa: BLE001 - cleanup must not hide the original error
+        logger.warning("Could not remove orphaned storage object %s", path)
+
+
 def health_payload() -> dict[str, Any]:
     ctx = get_context()
     s = ctx.settings
@@ -76,6 +102,12 @@ def health_payload() -> dict[str, Any]:
         "storage": ctx.storage.backend_name,
         "inngestEnabled": s.inngest_enabled,
         "requireAuth": s.require_auth,
+        "process": {
+            "pid": os.getpid(),
+            "uptimeSeconds": round(time.monotonic() - _STARTED_AT, 1),
+            "rssMb": _current_rss_mb(),
+            "backgroundTasks": pending_background_tasks(),
+        },
         "limits": {
             "maxUploadBytes": s.upload_max_bytes,
             "minSketchesPerFusion": s.min_sketches_per_fusion,
@@ -197,7 +229,11 @@ async def upload_sketch(
         "analysisMode": None,
         "ownerKey": actor.key,
     }
-    created = await ctx.repo.create_sketch(sketch_row)
+    try:
+        created = await ctx.repo.create_sketch(sketch_row)
+    except Exception:
+        await _delete_stored(ctx, sketch_row["imagePath"])
+        raise
 
     job_row = {
         "id": str(uuid.uuid4()),
@@ -292,14 +328,17 @@ async def submit_studio_sketches(
     clean_prompt = _clean_text(prompt, settings.max_text_chars) or None
     timestamp = _now()
     created_rows: list[dict[str, Any]] = []
+    uploaded_paths: list[str] = []
 
     for view_name, data, info in validated:
         sketch_id = str(uuid.uuid4())
+        object_path = f"sketches/{sketch_id}.{info.extension}"
         try:
-            image_url = await ctx.storage.put_bytes(
-                f"sketches/{sketch_id}.{info.extension}", data, info.mime_type
-            )
+            image_url = await ctx.storage.put_bytes(object_path, data, info.mime_type)
+            uploaded_paths.append(object_path)
         except Exception as exc:  # noqa: BLE001
+            for path in uploaded_paths:
+                await _delete_stored(ctx, path)
             logger.exception("Studio sketch upload to storage failed")
             raise AppError("The image could not be stored. Try again.", code="storage_error", status_code=503) from exc
 
@@ -325,7 +364,12 @@ async def submit_studio_sketches(
             "analysisMode": None,
             "ownerKey": actor.key,
         }
-        created_rows.append(await ctx.repo.create_sketch(sketch_row))
+        try:
+            created_rows.append(await ctx.repo.create_sketch(sketch_row))
+        except Exception:
+            for path in uploaded_paths:
+                await _delete_stored(ctx, path)
+            raise
 
     ids = [row["id"] for row in created_rows]
 
@@ -391,10 +435,19 @@ async def submit_studio_sketches(
 # --------------------------------------------------------------------------- #
 
 
-async def _session_or_404(code: str) -> dict[str, Any]:
+async def _session_or_404(code: str, request: Request | None = None) -> dict[str, Any]:
     ctx = get_context()
     session = await ctx.repo.get_session_by_code(collab.normalise_code(code))
     if session is None:
+        if request is not None:
+            # Only misses are counted, so normal display polling is never throttled.
+            # This slows guessing of the short public session codes.
+            rate_limit.hit(
+                f"session-lookup-miss:{rate_limit.client_ip(request)}",
+                limit=30,
+                window_seconds=60,
+                message="Too many invalid session codes. Wait a moment and try again.",
+            )
         raise NotFoundError("Design session not found. Check the code and try again.", code="session_not_found")
     return session
 
@@ -455,8 +508,8 @@ async def create_collab_session(
 
 
 @router.get("/sessions/{code}/preview")
-async def preview_collab_session(code: str) -> dict[str, Any]:
-    session = await _session_or_404(code)
+async def preview_collab_session(code: str, request: Request) -> dict[str, Any]:
+    session = await _session_or_404(code, request)
     return collab.session_preview(session)
 
 
@@ -504,9 +557,9 @@ async def join_collab_session(
 
 
 @router.get("/sessions/{code}/display")
-async def display_collab_session(code: str) -> dict[str, Any]:
+async def display_collab_session(code: str, request: Request) -> dict[str, Any]:
     """Public projection-display payload for a session code (read only)."""
-    session = await _session_or_404(code)
+    session = await _session_or_404(code, request)
     return collab.session_public(session, None)
 
 
@@ -600,7 +653,11 @@ async def add_collab_contribution(
     }
     if had_artwork:
         fields["artworkStale"] = True
-    updated = await ctx.repo.update_session(session["code"], fields)
+    try:
+        updated = await ctx.repo.update_session(session["code"], fields)
+    except Exception:
+        await _delete_stored(ctx, storage_path)
+        raise
     return collab.session_public(updated, actor)
 
 

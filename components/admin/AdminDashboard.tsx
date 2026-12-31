@@ -19,11 +19,14 @@ import {
 } from "lucide-react";
 import {
   ApiError,
+  fetchWithTimeoutResponse,
   getAdminMe,
   getAdminOverview,
   getAdminSessionDetail,
   getAdminSessions,
 } from "@/lib/api";
+import { SafeImage } from "@/components/ui/SafeImage";
+import { logSafe } from "@/lib/resilience";
 import type {
   AdminMe,
   AdminOverview,
@@ -59,7 +62,7 @@ function formatDate(value?: string | null): string {
 }
 
 async function downloadImage(url: string, filename: string) {
-  const response = await fetch(url);
+  const response = await fetchWithTimeoutResponse(url, 25000);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -124,7 +127,15 @@ export function AdminDashboard() {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 429)) {
         clearSession();
       }
-      setError(errorText(err, "The admin dashboard could not be loaded."));
+      logSafe("admin.dashboard_load_failed", {
+        status: err instanceof ApiError ? err.status : 0,
+        code: err instanceof ApiError ? err.code : "unknown",
+      });
+      setError(
+        err instanceof ApiError && (err.code === "network_error" || err.code === "timeout")
+          ? "The admin service could not be reached. Your previous dashboard data stays visible. Use Refresh to try again."
+          : errorText(err, "The admin dashboard could not be loaded."),
+      );
     } finally {
       setLoading(false);
     }
@@ -333,8 +344,19 @@ export function AdminDashboard() {
       </div>
 
       {error ? (
-        <div role="alert" className="mt-6 rounded-2xl border border-[#e0856c]/45 bg-[#e0856c]/[0.08] p-4 text-sm leading-relaxed text-[#f6d3c8]">
-          {error}
+        <div role="alert" className="mt-6 flex flex-col gap-3 rounded-2xl border border-[#e0856c]/45 bg-[#e0856c]/[0.08] p-4 text-sm leading-relaxed text-[#f6d3c8] sm:flex-row sm:items-center sm:justify-between">
+          <span>{error}</span>
+          {savedToken ? (
+            <button
+              type="button"
+              onClick={() => void loadDashboard(savedToken, filter)}
+              disabled={loading}
+              className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/20 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] text-bone transition-colors hover:border-white/50 disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={loading ? "animate-spin" : ""} aria-hidden="true" />
+              Retry
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -416,11 +438,9 @@ export function AdminDashboard() {
                   >
                     <div className="h-16 w-14 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-paper">
                       {session.finalArtworkUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={session.finalArtworkUrl} alt="" className="h-full w-full object-cover" />
+                        <SafeImage src={session.finalArtworkUrl} alt="Final artwork thumbnail" className="h-full w-full object-cover" />
                       ) : session.combinedCanvasUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={session.combinedCanvasUrl} alt="" className="h-full w-full object-cover opacity-80" />
+                        <SafeImage src={session.combinedCanvasUrl} alt="Combined canvas thumbnail" className="h-full w-full object-cover opacity-80" />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-paper-dim">
                           <ImageIcon size={16} aria-hidden="true" />
@@ -515,8 +535,7 @@ export function AdminDashboard() {
                               className="block w-full bg-[#111116]"
                               aria-label={`Preview contribution ${item.number} by ${item.participantName}`}
                             >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={item.imageUrl} alt={`Contribution ${item.number} by ${item.participantName}`} className="block aspect-[4/5] w-full object-contain" />
+                              <SafeImage src={item.imageUrl} alt={`Contribution ${item.number} by ${item.participantName}`} fallbackLabel="Layer image unavailable" className="block aspect-[4/5] w-full object-contain" />
                             </button>
                             <div className="p-3">
                               <div className="flex items-center justify-between gap-2">
@@ -579,8 +598,7 @@ export function AdminDashboard() {
                     {detail.combinedCanvas ? (
                       <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,280px)_1fr] sm:items-start">
                         <div className="overflow-hidden rounded-2xl border border-white/10 bg-paper">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={detail.combinedCanvas.url} alt={`Complete combined canvas for ${detail.title}`} className="block aspect-[4/5] w-full object-contain" />
+                          <SafeImage src={detail.combinedCanvas.url} alt={`Complete combined canvas for ${detail.title}`} fallbackLabel="Combined canvas unavailable" className="block aspect-[4/5] w-full object-contain" />
                         </div>
                         <dl className="grid gap-2 rounded-2xl border border-white/10 bg-white/[0.02] p-4 text-xs text-bone-dim">
                           <div className="flex justify-between gap-3"><dt>Version</dt><dd className="text-bone">v{detail.combinedCanvas.version}</dd></div>
@@ -742,8 +760,7 @@ export function AdminDashboard() {
                     {detail.finalArtwork ? (
                       <div className="mt-4 grid gap-5 lg:grid-cols-[minmax(0,340px)_1fr]">
                         <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#09090c] p-2">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={detail.finalArtwork.url} alt={detail.finalArtwork.title || "Final textile artwork"} className="block aspect-[4/5] w-full rounded-[16px] object-cover" />
+                          <SafeImage src={detail.finalArtwork.url} alt={detail.finalArtwork.title || "Final textile artwork"} fallbackLabel="Final artwork unavailable" className="block aspect-[4/5] w-full rounded-[16px] object-cover" />
                         </div>
                         <dl className="grid content-start gap-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4 text-xs text-bone-dim">
                           <div className="flex justify-between gap-3"><dt>Title</dt><dd className="text-right text-bone">{detail.finalArtwork.title || detail.title}</dd></div>
@@ -777,8 +794,7 @@ export function AdminDashboard() {
                                 className="h-24 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-paper"
                                 aria-label={`Preview version ${entry.version}`}
                               >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src={entry.imageUrl} alt={`Version ${entry.version}`} className="h-full w-full object-cover" />
+                                <SafeImage src={entry.imageUrl} alt={`Version ${entry.version}`} fallbackLabel="Unavailable" className="h-full w-full object-cover" />
                               </button>
                               <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm text-bone">v{entry.version} · {entry.title || "Untitled"}</p>
@@ -827,8 +843,7 @@ export function AdminDashboard() {
               <X size={18} aria-hidden="true" />
             </button>
             <div className="overflow-hidden rounded-2xl border border-white/15 bg-[#09090c] p-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={preview.url} alt={preview.title} className="mx-auto max-h-[84vh] w-auto max-w-full object-contain" />
+              <SafeImage src={preview.url} alt={preview.title} fallbackLabel="Image could not be loaded" className="mx-auto max-h-[84vh] min-h-[40vh] w-auto min-w-[240px] max-w-full object-contain" />
             </div>
             <p className="mt-3 text-center font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim">{preview.title}</p>
           </div>

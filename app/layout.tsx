@@ -3,6 +3,8 @@ import { Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
+import { AppErrorBoundary } from "@/components/AppErrorBoundary";
+import { ConnectionStatus } from "@/components/system/ConnectionStatus";
 import { SITE } from "@/lib/constants";
 
 const inter = Inter({
@@ -70,9 +72,10 @@ export default function RootLayout({
         </a>
         <Navbar />
         <main id="main" tabIndex={-1} className="outline-none">
-          {children}
+          <AppErrorBoundary>{children}</AppErrorBoundary>
         </main>
         <Footer />
+        <ConnectionStatus />
       </body>
     </html>
   );

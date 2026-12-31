@@ -7,6 +7,7 @@ project during development; test it against your own project before production.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -42,6 +43,23 @@ class SupabaseRepository:
     async def init(self) -> None:
         # Tables are created by the SQL migration, not at runtime.
         await self._db()
+
+    async def close(self) -> None:
+        """Close the Supabase HTTP client and its connection pool on shutdown."""
+        client, self._client = self._client, None
+        if client is None:
+            return
+        for attr in ("aclose", "close"):
+            closer = getattr(client, attr, None)
+            if not callable(closer):
+                continue
+            try:
+                result = closer()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - shutdown must not fail
+                pass
+            return
 
     # ------------------------------------------------------------ mappers
     @staticmethod

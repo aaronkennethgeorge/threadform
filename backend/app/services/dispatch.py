@@ -11,7 +11,12 @@ logger = logging.getLogger("threadform.dispatch")
 _background_tasks: set[asyncio.Task] = set()
 
 
-def _spawn(coro) -> None:
+def pending_background_tasks() -> int:
+    """Number of in-process background tasks that have not finished yet."""
+    return len(_background_tasks)
+
+
+def _spawn(coro, *, label: str = "background") -> None:
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
 
@@ -19,7 +24,8 @@ def _spawn(coro) -> None:
         _background_tasks.discard(finished)
         exc = finished.exception() if not finished.cancelled() else None
         if exc is not None:
-            logger.error("Background task failed: %s", exc)
+            logger.error("Background task failed (%s): %s", label, type(exc).__name__)
+            logger.debug("Background task failure detail", exc_info=exc)
 
     task.add_done_callback(_done)
 
@@ -39,7 +45,7 @@ async def dispatch_fusion_job(ctx: AppContext, job_id: str) -> str:
 
     from app.services.pipeline import run_fusion_job
 
-    _spawn(run_fusion_job(ctx, job_id))
+    _spawn(run_fusion_job(ctx, job_id), label="fusion")
     return "in-process"
 
 
@@ -47,7 +53,7 @@ async def dispatch_session_blend(ctx: AppContext, code: str) -> str:
     """Start the collaborative AI collage harmonisation task."""
     from app.services.collaboration import run_session_blend
 
-    _spawn(run_session_blend(ctx, code))
+    _spawn(run_session_blend(ctx, code), label="session_blend")
     return "in-process"
 
 
@@ -67,5 +73,9 @@ async def dispatch_sketch_analysis(ctx: AppContext, sketch_id: str, job_id: str)
 
     from app.services.pipeline import run_sketch_analysis
 
-    _spawn(run_sketch_analysis(ctx, sketch_id, job_id, raise_on_error=False))
+    async def _limited() -> None:
+        async with ctx.analysis_slots:
+            await run_sketch_analysis(ctx, sketch_id, job_id, raise_on_error=False)
+
+    _spawn(_limited(), label="sketch_analysis")
     return "in-process"

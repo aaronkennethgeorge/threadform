@@ -79,11 +79,18 @@ as the default; the repo default stays empty.
 
 ### Free-plan limits to know
 
-- **Sleep:** an app sleeps after 30 minutes with no visitor. A browser visit wakes it; the first request waits
-  while it starts (blitz.cloud reports a median of about 25 seconds and some wakes over a minute). Programs,
-  API clients, webhooks and uptime-monitor pings do **not** wake it, and pings must not be used to keep it awake.
-  The frontend starts a hidden browser request to `/health` on the first API call and retries once if the API
-  answers 503 with `X-Blitz-Gate: asleep`. Waking from a full sleep was not tested end-to-end.
+- **Sleep (root cause of the intermittent "Backend unavailable" banner):** an app sleeps after 30 minutes
+  with no browser visit. A browser visit wakes it; the first request waits while it starts (a measured wake on
+  31 December 2026 took about 10-15 seconds; blitz.cloud reports a median of about 25 seconds and some wakes
+  over a minute). Programs, API clients, webhooks, health polls and uptime-monitor pings do **not** wake it, and
+  pings must not be used to keep it awake. While asleep the gate answers HTTP 503 with no CORS headers, so a
+  cross-origin `fetch` only sees a network error. The frontend therefore treats a failed online health probe as
+  "possibly asleep", opens a hidden browser document request to `/health`, and polls `/health` with bounded
+  backoff (about 75 seconds). The banner reads "Backend temporarily unavailable · reconnecting…", offers a
+  "Wake server" link that opens the health page in a new tab, and switches back to "Backend connected" by
+  itself without a page refresh. A long single-page session still ages out after 30 minutes because API calls
+  do not count as visits; the next probe or API call wakes the app again. For a backend that never sleeps, use
+  blitz.cloud Pro or the VPS setup below.
 - **7-day pause:** an app nobody visits for 7 days is paused until someone clicks start in the dashboard.
 - **No nightly backups on Free:** `/data` survives restarts in normal operation, but there are no automatic file
   backups. Copy the SQLite file and `media/` from `/data` before risky changes.
@@ -402,6 +409,7 @@ Supabase first.
 | Browser console: CORS policy error | Site origin missing from `CORS_ORIGINS` | Add the exact origin (scheme + host, no trailing slash) and restart `threadform-api`. |
 | Browser console: mixed content blocked | `NEXT_PUBLIC_API_BASE_URL` uses `http://` | Use the `https://` URL. |
 | 502 from Caddy | API is down or did not start | `sudo systemctl status threadform-api`, then `sudo journalctl -u threadform-api -n 80`. |
+| Banner says "Backend temporarily unavailable" after some time | On blitz.cloud Free the backend slept after 30 minutes with no browser visit. API calls and health polls do not count as visits. | The page wakes it by itself; wait a few seconds. To avoid sleep, use a paid plan or your own server. Do not use uptime pings. |
 | Startup error: `ENVIRONMENT=production requires SUPABASE_URL...` | `production` set without Supabase | Set Supabase keys, or set `ENVIRONMENT=development`. |
 | Startup error: `AI_MODE=live requires GEMINI_API_KEY` | `AI_MODE=live` with no key | Add the key, or use `AI_MODE=auto` or `mock`. |
 | Job fails at `processing_3d`: Blender not found | Wrong `BLENDER_BIN` | Set it to the real binary (`/opt/blender/blender`) and test `--version`. |

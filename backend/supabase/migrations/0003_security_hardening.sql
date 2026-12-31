@@ -99,3 +99,12 @@ drop policy if exists "Public read garment files" on storage.objects;
 -- 4. Ensure collaboration_sessions keeps RLS enabled.
 -- ---------------------------------------------------------------------------
 alter table public.collaboration_sessions enable row level security;
+
+-- ---------------------------------------------------------------------------
+-- 5. Server role privileges. RLS does not replace table grants: the backend
+--    uses the service_role key, so grant it full access to the public schema.
+-- ---------------------------------------------------------------------------
+grant usage on schema public to service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;
+grant execute on all functions in schema public to service_role;

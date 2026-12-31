@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     max_session_joins_per_minute: int = 30
     max_blends_per_hour: int = 12
     max_collab_uploads_per_hour: int = 60
+    # Global background work limits (one API process). Blender renders peak near
+    # 1 GB, so one heavy job at a time keeps a 1.5 GB host from being killed for
+    # low memory. Sketch analysis is network-bound and can run a few at once.
+    max_concurrent_jobs: int = 1
+    max_concurrent_sketch_analyses: int = 3
 
     # ----------------------------------------------------------------- costs
     # Optional unit prices used only to ESTIMATE spend from usage metadata.

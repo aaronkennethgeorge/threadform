@@ -267,6 +267,67 @@ async def test_security_headers_and_cors_on_api(security_client):
     assert "access-control-allow-origin" not in preflight.headers
 
 
+async def test_admin_rejects_regular_supabase_user_and_accepts_admin_role(make_settings, monkeypatch):
+    """Signed-in Supabase users need the admin role or an allowlisted email."""
+    import httpx as _httpx
+
+    from app import auth as auth_module
+
+    rate_limit.reset()
+    settings = make_settings(
+        supabase_url="https://example.supabase.co",
+        supabase_service_role_key="test-service-key-not-real",
+        admin_dashboard_token=ADMIN_TOKEN,
+        admin_emails="Boss@Example.com",
+    )
+    context = build_context(settings)
+
+    async def _no_sessions(*args, **kwargs):
+        return []
+
+    context.repo.list_sessions = _no_sessions  # type: ignore[method-assign]
+    set_context(context)
+    try:
+        app = create_app(context)
+        transport = _httpx.ASGITransport(app=app)
+        async with _httpx.AsyncClient(transport=transport, base_url="http://testserver", timeout=30) as client:
+            async def _regular(url, key, token):
+                if token == "regular-user-token":
+                    return {"id": "user-1", "email": "person@example.com", "metadata": {}, "app_metadata": {"role": "user"}}
+                if token == "role-admin-token":
+                    return {"id": "admin-1", "email": "admin@example.com", "metadata": {}, "app_metadata": {"role": "admin"}}
+                if token == "email-admin-token":
+                    return {"id": "admin-2", "email": "boss@example.com", "metadata": {}, "app_metadata": {}}
+                return None  # expired / invalid token
+
+            monkeypatch.setattr(auth_module, "_verify_supabase_token", _regular)
+
+            regular = await client.get("/api/v1/admin/overview", headers={"Authorization": "Bearer regular-user-token", "X-Forwarded-For": "203.0.113.31"})
+            assert regular.status_code == 403
+            assert regular.json()["code"] == "admin_required"
+
+            forbidden = await client.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {ADMIN_TOKEN}", "X-Forwarded-For": "203.0.113.32"})
+            assert forbidden.status_code == 200
+
+            by_role = await client.get("/api/v1/admin/overview", headers={"Authorization": "Bearer role-admin-token", "X-Forwarded-For": "203.0.113.33"})
+            assert by_role.status_code == 200
+
+            by_email = await client.get("/api/v1/admin/overview", headers={"Authorization": "Bearer email-admin-token", "X-Forwarded-For": "203.0.113.34"})
+            assert by_email.status_code == 200
+
+            expired = await client.get("/api/v1/admin/overview", headers={"Authorization": "Bearer expired-or-invalid", "X-Forwarded-For": "203.0.113.35"})
+            assert expired.status_code in (401, 429)
+            if expired.status_code == 401:
+                assert expired.json()["code"] == "admin_auth_failed"
+
+            malformed = await client.get("/api/v1/admin/overview", headers={"Authorization": "Basic dXNlcjpwYXNz", "X-Forwarded-For": "203.0.113.36"})
+            assert malformed.status_code == 401
+            assert malformed.json()["code"] == "admin_auth_required"
+    finally:
+        set_context(None)
+        rate_limit.reset()
+
+
 async def test_session_creation_is_rate_limited(make_settings):
     rate_limit.reset()
     settings = make_settings(max_sessions_created_per_hour=2)

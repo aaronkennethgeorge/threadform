@@ -1,10 +1,11 @@
 "use client";
 
-import Image from "next/image";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, CircleAlert, Loader2, Shuffle, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Loader";
+import { SafeImage } from "@/components/ui/SafeImage";
+import { backoffDelay, isProbablyOffline, logSafe } from "@/lib/resilience";
 import {
   ApiError,
   getBackendMeta,
@@ -69,12 +70,15 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<GenerationJob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pollNonce, setPollNonce] = useState(0);
+  const [pollStalled, setPollStalled] = useState(false);
+  const startLockRef = useRef(false);
 
   const minCount = meta?.limits.minSketchesPerFusion ?? 3;
   const maxCount = meta?.limits.maxSketchesPerFusion ?? 5;
 
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const running = job !== null && !isFinal(job.status);
+  const running = job !== null && !isFinal(job.status) && !pollStalled;
 
   // Default choice: three random sketches, once the list is available.
   useEffect(() => {
@@ -102,31 +106,55 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
     };
   }, [backendConnected]);
 
-  // Poll the job until it completes or fails.
+  // Poll the job until it completes or fails. Repeated failures stop the
+  // spinner and offer a manual retry instead of polling forever.
   useEffect(() => {
     if (!job || isFinal(job.status)) return;
     const jobId = job.id;
     let cancelled = false;
     let failures = 0;
-    const timer = window.setInterval(async () => {
+    let timer: number | null = null;
+    setPollStalled(false);
+
+    function schedule(ms: number) {
+      if (cancelled) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void poll(), ms);
+    }
+
+    async function poll() {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(5000);
+        return;
+      }
       try {
         const next = await getGenerationStatus(jobId);
         if (cancelled) return;
         failures = 0;
         setJob(next);
-      } catch {
+        schedule(POLL_MS);
+      } catch (err) {
+        if (cancelled) return;
         failures += 1;
-        if (failures >= 4 && !cancelled) {
-          window.clearInterval(timer);
-          setError("Lost contact with the backend while checking job progress. The job may still be running.");
+        if (failures >= 4) {
+          setPollStalled(true);
+          setError(
+            "Lost contact with the backend while checking job progress. The job may still be running. Press Retry progress to check again.",
+          );
+          logSafe("fusion.poll_stalled", { status: err instanceof ApiError ? err.status : 0 });
+          return;
         }
+        schedule(backoffDelay(failures, POLL_MS, 6000));
       }
-    }, POLL_MS);
+    }
+
+    schedule(POLL_MS);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [job]);
+  }, [job?.id, job?.status, pollNonce]);
 
   const toggleSketch = useCallback(
     (id: string) => {
@@ -151,24 +179,35 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
   }, [sketches, minCount, maxCount]);
 
   const handleStart = async () => {
-    if (!backendConnected || running || busy) return;
+    if (!backendConnected || running || busy || startLockRef.current) return;
     if (selected.length < minCount || selected.length > maxCount) {
       setError(`Choose between ${minCount} and ${maxCount} sketches to fuse.`);
       return;
     }
+    if (isProbablyOffline()) {
+      setError("You are offline. Reconnect before starting a generation. Nothing was sent.");
+      return;
+    }
+    startLockRef.current = true;
     setBusy(true);
     setError(null);
     setJob(null);
+    setPollStalled(false);
     try {
       const created = await startFusion({ sketchIds: selected, prompt: prompt.trim() || undefined });
       setJob(created);
     } catch (err) {
+      logSafe("fusion.start_failed", {
+        status: err instanceof ApiError ? err.status : 0,
+        code: err instanceof ApiError ? err.code : "unknown",
+      });
       setError(
         err instanceof ApiError
           ? err.message
           : "The generation could not be started. Check that the backend is running and try again.",
       );
     } finally {
+      startLockRef.current = false;
       setBusy(false);
     }
   };
@@ -280,12 +319,12 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
                     className="peer sr-only"
                   />
                   <span className="relative block aspect-[3/4] overflow-hidden bg-paper">
-                    <Image
+                    <SafeImage
                       src={sketch.imageUrl}
                       alt={`Sketch: ${sketch.title}`}
-                      fill
-                      sizes="(min-width: 1280px) 14vw, (min-width: 768px) 22vw, 45vw"
-                      className="object-cover"
+                      fallbackLabel="Sketch unavailable"
+                      loading="lazy"
+                      className="absolute inset-0 h-full w-full object-cover"
                     />
                     <span
                       aria-hidden="true"
@@ -347,9 +386,23 @@ export function FusionPanel({ sketches }: FusionPanelProps) {
       </div>
 
       {error ? (
-        <Notice tone="error" className="mt-5">
-          {error}
-        </Notice>
+        <div className="mt-5">
+          <Notice tone="error">{error}</Notice>
+          {pollStalled && job ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPollStalled(false);
+                setError(null);
+                setPollNonce((value) => value + 1);
+              }}
+              className="mt-3 inline-flex items-center gap-2 border border-bone/25 px-4 py-2 font-mono text-[10px] uppercase tracking-[0.14em] text-bone transition-colors hover:border-bone"
+            >
+              <Loader2 size={12} aria-hidden="true" />
+              Retry progress check
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {job ? (

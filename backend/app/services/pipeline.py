@@ -8,6 +8,7 @@ was uploaded and the garment row was created.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -412,7 +413,9 @@ async def stage_artwork(ctx: AppContext, job_id: str) -> dict[str, Any]:
         artwork.usage.operation = f"generate_artwork:{panel}"
         await _record_usage(ctx, job, artwork.usage)
         try:
-            jpeg_bytes, _ = normalise_panel_image(artwork.data)
+            # Pillow resizing is CPU work. Keep it off the event loop so /health
+            # and job status polling stay responsive during long generations.
+            jpeg_bytes, _ = await asyncio.to_thread(normalise_panel_image, artwork.data)
         except Exception as exc:  # noqa: BLE001
             raise PipelineError("generating_artwork", f"The {panel} artwork could not be prepared: {exc}") from exc
         target.write_bytes(jpeg_bytes)
@@ -526,22 +529,30 @@ async def stage_upload(ctx: AppContext, job_id: str) -> dict[str, Any]:
 
     garment_id = job.get("garmentId") or str(uuid.uuid4())
     metadata = job.get("modelMetadata") or {}
+    uploaded_paths: list[str] = []
 
     try:
         artwork_urls: dict[str, str] = {}
         for panel in ("front", "back", "left_sleeve", "right_sleeve", "extra"):
             file_path = work_dir / f"{panel}.jpg"
             if file_path.exists():
+                object_path = f"garments/{garment_id}/artwork/{panel}.jpg"
                 artwork_urls[panel] = await ctx.storage.put_bytes(
-                    f"garments/{garment_id}/artwork/{panel}.jpg", file_path.read_bytes(), "image/jpeg"
+                    object_path, file_path.read_bytes(), "image/jpeg"
                 )
+                uploaded_paths.append(object_path)
+        model_path = f"garments/{garment_id}/model.glb"
         model_url = await ctx.storage.put_bytes(
-            f"garments/{garment_id}/model.glb", glb_path.read_bytes(), "model/gltf-binary"
+            model_path, glb_path.read_bytes(), "model/gltf-binary"
         )
+        uploaded_paths.append(model_path)
+        preview_obj_path = f"garments/{garment_id}/preview.png"
         preview_url = await ctx.storage.put_bytes(
-            f"garments/{garment_id}/preview.png", preview_path.read_bytes(), "image/png"
+            preview_obj_path, preview_path.read_bytes(), "image/png"
         )
+        uploaded_paths.append(preview_obj_path)
     except Exception as exc:  # noqa: BLE001
+        await _delete_files(ctx, uploaded_paths)
         raise PipelineError("uploading", f"Storage upload failed: {exc}") from exc
 
     # Palette -> frontend colour options.
@@ -625,7 +636,8 @@ async def stage_upload(ctx: AppContext, job_id: str) -> dict[str, Any]:
         if existing is None:
             await ctx.repo.create_garment(garment, contributors)
     except Exception as exc:  # noqa: BLE001
-        raise PipelineError("uploading", f"The garment record could not be saved: {exc}") from exc
+        await _delete_files(ctx, uploaded_paths)
+        raise PipelineError("uploading", "The garment record could not be saved. Try again.") from exc
 
     await _update(
         ctx,
@@ -638,12 +650,33 @@ async def stage_upload(ctx: AppContext, job_id: str) -> dict[str, Any]:
         error=None,
         message=f"'{blueprint.garment_name}' is ready in the design library.",
     )
+    _remove_work_dir(ctx, job_id)
     return {"garmentId": garment_id}
 
 
 # --------------------------------------------------------------------------- #
 # Orchestration                                                                 #
 # --------------------------------------------------------------------------- #
+
+
+async def _delete_files(ctx: AppContext, paths: list[str]) -> None:
+    """Best-effort cleanup of uploaded objects after a failed write."""
+    for path in paths:
+        try:
+            await ctx.storage.delete_bytes(path)
+        except Exception:  # noqa: BLE001 - cleanup must not hide the original error
+            logger.warning("Could not remove orphaned storage object %s", path)
+
+
+def _remove_work_dir(ctx: AppContext, job_id: str) -> None:
+    """Remove the temporary local work folder for a finished job."""
+    import shutil
+
+    work_dir = ctx.settings.work_dir / job_id
+    try:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not remove temporary work folder for job %s", job_id)
 
 
 async def fail_job(ctx: AppContext, job_id: str, stage: str, message: str) -> None:
@@ -664,24 +697,37 @@ async def fail_job(ctx: AppContext, job_id: str, stage: str, message: str) -> No
 
 
 async def run_fusion_job(ctx: AppContext, job_id: str) -> dict[str, Any] | None:
-    """In-process runner used when Inngest is not configured (mock/dev prototype)."""
-    stage = "analysing"
-    try:
-        await stage_analyse(ctx, job_id)
-        stage = "designing"
-        await stage_design(ctx, job_id)
-        stage = "generating_artwork"
-        await stage_artwork(ctx, job_id)
-        stage = "processing_3d"
-        await stage_process_3d(ctx, job_id)
-        stage = "uploading"
-        await stage_upload(ctx, job_id)
-    except PipelineError as exc:
-        await fail_job(ctx, job_id, exc.stage, exc.message)
-    except Exception as exc:  # noqa: BLE001 - unexpected errors must still fail the job honestly
-        logger.exception("Unexpected failure in job %s at stage %s", job_id, stage)
-        await fail_job(ctx, job_id, stage, f"Unexpected error: {exc}")
-    return await ctx.repo.get_job(job_id)
+    """In-process runner used when Inngest is not configured (mock/dev prototype).
+
+    A process-wide slot limits heavy jobs. Each Blender render can use about 1 GB,
+    so uncontrolled parallel jobs can get the process killed for low memory
+    (which looks like "Backend unavailable" to every visitor). Waiting jobs keep
+    their queued status and start when a slot is free.
+    """
+    if ctx.generation_slots.locked():
+        logger.info("job_queued job_id=%s waiting_for_free_slot=true", job_id)
+    async with ctx.generation_slots:
+        stage = "analysing"
+        try:
+            await stage_analyse(ctx, job_id)
+            stage = "designing"
+            await stage_design(ctx, job_id)
+            stage = "generating_artwork"
+            await stage_artwork(ctx, job_id)
+            stage = "processing_3d"
+            await stage_process_3d(ctx, job_id)
+            stage = "uploading"
+            await stage_upload(ctx, job_id)
+        except PipelineError as exc:
+            await fail_job(ctx, job_id, exc.stage, exc.message)
+        except Exception:  # noqa: BLE001 - unexpected errors must still fail the job honestly
+            # Full detail stays in the server log. The job row and API response
+            # get a safe message so internal paths or provider details do not leak.
+            logger.exception("Unexpected failure in job %s at stage %s", job_id, stage)
+            await fail_job(ctx, job_id, stage, "An unexpected server error interrupted this job. Try again.")
+        finally:
+            _remove_work_dir(ctx, job_id)
+        return await ctx.repo.get_job(job_id)
 
 
 async def run_sketch_analysis(
@@ -741,9 +787,9 @@ async def run_sketch_analysis(
         await fail_job(ctx, job_id, exc.stage, exc.message)
         if raise_on_error:
             raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("Unexpected failure in sketch analysis job %s", job_id)
-        await fail_job(ctx, job_id, "analysing", f"Unexpected error: {exc}")
+        await fail_job(ctx, job_id, "analysing", "An unexpected server error interrupted this job. Try again.")
         if raise_on_error:
             raise
     return await ctx.repo.get_job(job_id)

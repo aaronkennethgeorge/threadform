@@ -15,25 +15,29 @@ import {
   Maximize2,
   Monitor,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Users,
   X,
 } from "lucide-react";
-import { CollabCanvas, type CollabCanvasHandle } from "@/components/studio/CollabCanvas";
+import { CollabCanvas, type CollabCanvasHandle, type CollabDraftState } from "@/components/studio/CollabCanvas";
 import { SharedCanvas } from "@/components/studio/SharedCanvas";
 import { Notice } from "@/components/ui/Loader";
+import { SafeImage } from "@/components/ui/SafeImage";
 import {
   ApiError,
   addCollabContribution,
   blendCollabSession,
   createCollabSession,
+  fetchWithTimeoutResponse,
   getCollabSession,
   getCollabSessionPreview,
   joinCollabSession,
   removeCollabContribution,
   updateCollabSettings,
 } from "@/lib/api";
+import { backoffDelay, isProbablyOffline, logSafe } from "@/lib/resilience";
 import type {
   CollabBlendSettings,
   CollabComposition,
@@ -101,8 +105,14 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   const settingsDirtyUntilRef = useRef(0);
   const blendRequestedRef = useRef(false);
   const wasBlendingRef = useRef(false);
+  const addLayerLockRef = useRef(false);
+  const blendLockRef = useRef(false);
 
   const [code, setCode] = useState(initialCode);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [pollNonce, setPollNonce] = useState(0);
+  const [pollExpired, setPollExpired] = useState(false);
+  const [draftState, setDraftState] = useState<CollabDraftState | null>(null);
   const [session, setSession] = useState<CollabSession | null>(null);
   const [preview, setPreview] = useState<CollabSessionPreview | null>(null);
   const [loading, setLoading] = useState(Boolean(initialCode));
@@ -159,6 +169,7 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
     setError(null);
     setNotFound(false);
     setNeedJoin(false);
+    setPollExpired(false);
     getCollabSession(code)
       .then((next) => {
         if (cancelled) return;
@@ -187,20 +198,42 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, [code, reloadKey]);
 
   // Poll the session for new layers, control changes, presence and blend status.
+  // Failures use bounded exponential backoff and never replace the last known
+  // session, so saved artwork and controls stay visible while offline.
   useEffect(() => {
     const sessionCode = session?.code;
     if (!sessionCode) return;
     let cancelled = false;
     let failures = 0;
+    let timer: number | null = null;
+
+    const schedule = (ms: number) => {
+      if (cancelled) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void tick(), ms);
+    };
+
     const tick = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(5000);
+        return;
+      }
+      if (isProbablyOffline()) {
+        failures += 1;
+        setPollError("You are offline. Your canvas work stays saved on this device. Reconnecting automatically…");
+        schedule(backoffDelay(failures - 1, 5000, 30000));
+        return;
+      }
       try {
         const next = await getCollabSession(sessionCode);
         if (cancelled) return;
         failures = 0;
         setPollError(null);
+        setPollExpired(false);
         setSession((prev) => {
           if (!prev || prev.code !== next.code) return next;
           if (Date.now() < settingsDirtyUntilRef.current) {
@@ -215,23 +248,38 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
           }
           return next;
         });
+        schedule(1800);
       } catch (err) {
+        if (cancelled) return;
         failures += 1;
-        if (!cancelled && failures >= 3) {
-          setPollError(
-            err instanceof ApiError && err.status === 404
-              ? "This session no longer exists."
-              : "Connection interrupted. Retrying…",
-          );
+        if (err instanceof ApiError && err.status === 404) {
+          setPollError("This session no longer exists.");
+          return;
         }
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setPollExpired(true);
+          setPollError(
+            "Your access to this session expired. Rejoin to continue. The last saved canvas stays on screen.",
+          );
+          return;
+        }
+        logSafe("collab.poll_failed", {
+          attempt: failures,
+          status: err instanceof ApiError ? err.status : 0,
+        });
+        setPollError(
+          "Connection interrupted. Showing the last saved canvas. Retrying automatically…",
+        );
+        schedule(backoffDelay(failures, 1800, 20000));
       }
     };
-    const timer = window.setInterval(() => void tick(), 1800);
+
+    void tick();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [session?.code]);
+  }, [session?.code, pollNonce]);
 
   // When BLEND ALL completes, reveal the final artwork and bring it into view.
   useEffect(() => {
@@ -371,8 +419,14 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
         setSettingsError(null);
         setSession(updated);
       } catch (err) {
-        settingsDirtyUntilRef.current = 0;
-        setSettingsError(errorText(err, "The blend controls could not be saved."));
+        // Keep the local slider values for a short time so a poll does not
+        // overwrite them before the next save attempt.
+        settingsDirtyUntilRef.current = Date.now() + 4000;
+        setSettingsError(
+          isProbablyOffline()
+            ? "You are offline. These control changes are kept in this tab, not saved yet. Move a control again after reconnecting."
+            : errorText(err, "The blend controls could not be saved. They stay in this tab; move a control to retry."),
+        );
       }
     }, 260);
   }, []);
@@ -400,11 +454,17 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   };
 
   const handleAddLayer = async () => {
-    if (!session || addingLayer) return;
+    if (!session || addingLayer || addLayerLockRef.current) return;
     if (session.status === "blending") {
       setAddError("A blend is running. Wait for Gemini to finish before adding another layer.");
       return;
     }
+    if (isProbablyOffline()) {
+      setAddError("You are offline. Your layer stays saved on this device. Reconnect, then press Retry adding layer.");
+      return;
+    }
+    // Lock synchronously so a double click cannot submit two layers.
+    addLayerLockRef.current = true;
     setAddingLayer(true);
     setAddError(null);
     setAddSuccess(false);
@@ -420,15 +480,28 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
       });
       setSession(updated);
       setLayerNote("");
-      canvasRef.current?.clearCanvas();
+      // Only clear the local draft after the server confirmed the save.
+      canvasRef.current?.markLayerSaved();
+      setDraftState(null);
       setAddSuccess(true);
+      logSafe("collab.layer_saved", { contributions: updated.contributionCount });
       window.setTimeout(() => setAddSuccess(false), 4200);
       window.setTimeout(() => {
         document.getElementById("shared-canvas")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 80);
     } catch (err) {
-      setAddError(errorText(err, "Your layer could not be added to the shared canvas."));
+      const message = errorText(err, "Your layer could not be added to the shared canvas.");
+      setAddError(
+        err instanceof ApiError && (err.code === "network_error" || err.code === "timeout")
+          ? `${message} Your layer is still saved on this device. It may not have reached the server. Check the shared canvas before retrying.`
+          : message,
+      );
+      logSafe("collab.layer_save_failed", {
+        status: err instanceof ApiError ? err.status : 0,
+        code: err instanceof ApiError ? err.code : "unknown",
+      });
     } finally {
+      addLayerLockRef.current = false;
       setAddingLayer(false);
     }
   };
@@ -446,11 +519,17 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   };
 
   const handleBlendAll = async () => {
-    if (!session || blendingLocal || session.status === "blending") return;
+    if (!session || blendingLocal || session.status === "blending" || blendLockRef.current) return;
     if (session.contributionCount === 0) {
       setActionError("Add at least one artwork layer before pressing BLEND ALL.");
       return;
     }
+    if (isProbablyOffline()) {
+      setActionError("You are offline. Reconnect before pressing BLEND ALL. Your layers and saved artwork are safe.");
+      return;
+    }
+    // Lock synchronously to prevent duplicate generation requests.
+    blendLockRef.current = true;
     setBlendingLocal(true);
     setActionError(null);
     blendRequestedRef.current = true;
@@ -459,8 +538,17 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
       setSession(updated);
     } catch (err) {
       blendRequestedRef.current = false;
-      setActionError(errorText(err, "BLEND ALL could not start."));
+      setActionError(
+        err instanceof ApiError && (err.code === "network_error" || err.code === "timeout")
+          ? `${errorText(err, "BLEND ALL could not start.")} Your existing artwork and layers were not changed. Press Retry BLEND ALL to try again.`
+          : errorText(err, "BLEND ALL could not start."),
+      );
+      logSafe("collab.blend_request_failed", {
+        status: err instanceof ApiError ? err.status : 0,
+        code: err instanceof ApiError ? err.code : "unknown",
+      });
     } finally {
+      blendLockRef.current = false;
       setBlendingLocal(false);
     }
   };
@@ -468,7 +556,7 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   const downloadArtwork = async (url: string, filename: string) => {
     setDownloadError(null);
     try {
-      const response = await fetch(url);
+      const response = await fetchWithTimeoutResponse(url, 25000);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       const objectUrl = URL.createObjectURL(blob);
@@ -586,9 +674,17 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                 </div>
               ) : null}
               {error ? (
-                <Notice tone="error" className="mt-5">
-                  {error}
-                </Notice>
+                <div className="mt-5">
+                  <Notice tone="error">{error}</Notice>
+                  <button
+                    type="button"
+                    onClick={() => setReloadKey((value) => value + 1)}
+                    className="mt-3 inline-flex items-center gap-2 rounded-xl border border-white/20 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] text-bone transition-colors hover:border-white/50"
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    Retry opening session
+                  </button>
+                </div>
               ) : null}
               <form onSubmit={handleJoin} className="mt-7 space-y-5">
                 <div>
@@ -980,9 +1076,28 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
       </div>
 
       {pollError ? (
-        <Notice tone="accent" className="mt-4">
-          {pollError}
-        </Notice>
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <Notice tone="accent" className="flex-1">
+            {pollError}
+          </Notice>
+          {!pollError.startsWith("This session no longer exists") ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (pollExpired) {
+                  setSession(null);
+                  setReloadKey((value) => value + 1);
+                } else {
+                  setPollNonce((value) => value + 1);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-white/20 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] text-bone transition-colors hover:border-white/50"
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              {pollExpired ? "Rejoin session" : "Reconnect now"}
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {session.mode !== "live" ? (
@@ -1285,10 +1400,10 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                   {savedCombinedCanvas ? (
                     <>
                       <div className="relative overflow-hidden rounded-[24px] border border-white/10 bg-paper p-2 shadow-[0_28px_70px_rgba(0,0,0,0.4)]">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
+                        <SafeImage
                           src={savedCombinedCanvas.url}
                           alt={`Original combined canvas, version ${savedCombinedCanvas.version}`}
+                          fallbackLabel="Original canvas could not be loaded"
                           className="block aspect-[4/5] w-full rounded-[18px] object-contain"
                         />
                         <span className="pointer-events-none absolute left-4 top-4 rounded-full border border-black/15 bg-white/85 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#2a2438] backdrop-blur-sm">
@@ -1341,10 +1456,10 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                 key={revealVersion || finalArtwork.version}
                 className="collage-reveal relative overflow-hidden rounded-[28px] border border-white/10 bg-[#0d0d12] p-3 shadow-[0_35px_90px_rgba(0,0,0,0.45)] sm:p-4"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+                <SafeImage
                   src={finalArtwork.url}
                   alt={`${finalArtwork.title || "Final abstract textile artwork"} by the collaborative group`}
+                  fallbackLabel="Final artwork could not be loaded"
                   className="block aspect-[4/5] w-full rounded-[20px] object-cover"
                 />
                 <span className="pointer-events-none absolute left-5 top-5 rounded-full border border-white/25 bg-black/45 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.16em] text-white backdrop-blur-sm sm:left-7 sm:top-7">
@@ -1446,10 +1561,10 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                         className="group relative w-24 overflow-hidden rounded-xl border border-white/15 transition-colors hover:border-[#8f7bff]"
                         title={`Version ${entry.version}`}
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
+                        <SafeImage
                           src={entry.imageUrl}
                           alt={`Version ${entry.version} of the abstract textile artwork`}
+                          fallbackLabel="Version unavailable"
                           className="block aspect-[4/5] w-full object-cover"
                         />
                         <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-[0.1em] text-white">
@@ -1582,10 +1697,10 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                   : "This is the complete combined canvas saved before AI generation. It is the raw canvas, not final AI artwork. Press BLEND ALL to create the final textile artwork."}
               </p>
               <div className="mx-auto mt-6 max-w-md overflow-hidden rounded-[22px] border border-white/15 bg-[#0d0d12] p-3 text-left">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+                <SafeImage
                   src={savedCombinedCanvas.url}
                   alt={`Saved complete raw combined canvas, version ${savedCombinedCanvas.version}`}
+                  fallbackLabel="Saved canvas could not be loaded"
                   className="block aspect-[4/5] w-full rounded-xl object-cover"
                 />
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 pb-1">
@@ -1652,7 +1767,7 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
 
         <div className="mt-8 grid gap-8 lg:grid-cols-12">
           <div className="lg:col-span-8">
-            <CollabCanvas ref={canvasRef} />
+            <CollabCanvas ref={canvasRef} persistKey={session.code} onDraftStateChange={setDraftState} />
           </div>
           <div className="lg:col-span-4">
             <div className="sticky top-24 rounded-[28px] border border-[#8f7bff]/30 bg-gradient-to-b from-[#15141f] to-[#0f0f15] p-6">
@@ -1695,6 +1810,18 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                   {addError}
                 </Notice>
               ) : null}
+              {draftState?.hasLocalDraft ? (
+                <div
+                  role="status"
+                  className="mt-4 rounded-xl border border-[#8f7bff]/35 bg-[#8f7bff]/10 p-3 text-xs leading-relaxed text-[#d9d0ff]"
+                >
+                  {draftState.restored
+                    ? "Restored your unsaved layer from this device. It is not on the server yet."
+                    : draftState.savedLocally
+                      ? "Saved on this device — not yet added to the shared canvas."
+                      : "This browser could not save a local copy (storage is full or blocked). Keep this tab open until you add your layer."}
+                </div>
+              ) : null}
 
               <button
                 type="button"
@@ -1703,10 +1830,11 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                 className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8f7bff] to-[#b9a7ff] px-5 py-4 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0b0b0c] transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {addingLayer ? <Loader2 size={17} className="animate-spin" aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}
-                {addingLayer ? "Adding layer…" : "Add to shared canvas"}
+                {addingLayer ? "Adding layer…" : addError ? "Retry adding layer" : "Add to shared canvas"}
               </button>
               <p className="mt-3 text-xs leading-relaxed text-bone-faint">
-                Your work is exported as a transparent PNG layer, up to 5 MB. You can remove your own layer later.
+                Your work is exported as a transparent PNG layer, up to 5 MB. You can remove your own layer later. Unsaved
+                work stays in this browser until the server confirms your layer.
               </p>
 
               <div className="mt-6 border-t border-white/10 pt-4">
@@ -1822,11 +1950,11 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
             </div>
           </div>
           <div className="flex min-h-0 flex-1 items-center justify-center p-4 sm:p-8">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
+            <SafeImage
               src={lightbox.url}
               alt={lightbox.title}
-              className="max-h-full max-w-full rounded-xl object-contain shadow-[0_30px_90px_rgba(0,0,0,0.6)]"
+              fallbackLabel="This artwork could not be loaded"
+              className="max-h-full min-h-[40vh] max-w-full min-w-[240px] rounded-xl object-contain shadow-[0_30px_90px_rgba(0,0,0,0.6)]"
             />
           </div>
         </div>
@@ -1856,10 +1984,10 @@ function ContributionCard({ item, disabled, onOpacity, onIntensity, onRemove }: 
         className="relative aspect-[4/5] overflow-hidden border-b border-white/10"
         style={{ backgroundColor: "#efe9dc" }}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <SafeImage
           src={item.imageUrl}
           alt={`Contribution ${item.number} by ${item.participantName}`}
+          fallbackLabel="Layer image unavailable"
           loading="lazy"
           className="block h-full w-full object-contain"
         />

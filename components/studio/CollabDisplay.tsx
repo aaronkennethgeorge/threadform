@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Download, Eye, Loader2, Maximize2, Move, Sparkles } from "lucide-react";
+import { ArrowUpRight, Download, Eye, Loader2, Maximize2, Move, RefreshCw, Sparkles } from "lucide-react";
 import { SharedCanvas } from "@/components/studio/SharedCanvas";
-import { ApiError, getCollabDisplaySession } from "@/lib/api";
+import { SafeImage } from "@/components/ui/SafeImage";
+import { ApiError, fetchWithTimeoutResponse, getCollabDisplaySession } from "@/lib/api";
+import { backoffDelay, logSafe } from "@/lib/resilience";
 import type { CollabSession } from "@/lib/types";
 
 type Pin = [number, number];
@@ -81,6 +83,7 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
   const [pins, setPins] = useState<Pin[]>(DEFAULT_PINS);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const lastFinalVersionRef = useRef(0);
@@ -128,6 +131,7 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
   }, [code]);
 
   // Poll the public display endpoint for live canvas and new final artwork.
+  // A connection loss keeps the last known frame on screen and backs off.
   useEffect(() => {
     if (!code) {
       setLoading(false);
@@ -136,7 +140,20 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
     }
     let cancelled = false;
     let failures = 0;
-    const load = async () => {
+    let timer: number | null = null;
+
+    function schedule(ms: number) {
+      if (cancelled) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void load(), ms);
+    }
+
+    async function load() {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(5000);
+        return;
+      }
       try {
         const next = await getCollabDisplaySession(code);
         if (cancelled) return;
@@ -153,6 +170,7 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
         if (version === 0 && lastFinalVersionRef.current !== 0) {
           lastFinalVersionRef.current = 0;
         }
+        schedule(2400);
       } catch (err) {
         if (cancelled) return;
         failures += 1;
@@ -160,18 +178,24 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
           setError("No session uses this code. Check the display code and try again.");
           setSession(null);
           setLoading(false);
-        } else if (failures >= 2) {
-          setReconnecting(true);
+          return;
         }
+        logSafe("display.poll_failed", {
+          attempt: failures,
+          status: err instanceof ApiError ? err.status : 0,
+        });
+        setReconnecting(true);
+        if (failures >= 2) setLoading(false);
+        schedule(backoffDelay(Math.max(0, failures - 1), 2400, 15000));
       }
-    };
+    }
+
     void load();
-    const timer = window.setInterval(() => void load(), 2400);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [code]);
+  }, [code, retryNonce]);
 
   // Apply the corner-pin projection warp to the stage.
   useEffect(() => {
@@ -240,7 +264,7 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
     if (!session?.finalArtwork) return;
     setDownloadError(null);
     try {
-      const response = await fetch(session.finalArtwork.url);
+      const response = await fetchWithTimeoutResponse(session.finalArtwork.url, 25000);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -331,10 +355,10 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
           className="collage-reveal absolute inset-0 flex items-center justify-center bg-black"
         >
           {showFinal && finalArtwork ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+            <SafeImage
               src={finalArtwork.url}
               alt={finalArtwork.title || "Final abstract textile artwork"}
+              fallbackLabel="Final artwork could not be loaded. Keeping the live canvas ready."
               className="h-full w-full object-contain"
             />
           ) : session && session.contributions.length > 0 ? (
@@ -371,9 +395,17 @@ export function CollabDisplay({ initialCode }: CollabDisplayProps) {
               : "Live shared canvas"}
         </span>
         {reconnecting ? (
-          <span className="inline-flex items-center gap-2 rounded-full border border-[#e0856c]/50 bg-black/60 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#f0b7a6] backdrop-blur-sm">
+          <span className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[#e0856c]/50 bg-black/60 px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#f0b7a6] backdrop-blur-sm">
             <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-            Reconnecting…
+            Reconnecting · showing last saved view
+            <button
+              type="button"
+              onClick={() => setRetryNonce((value) => value + 1)}
+              className="inline-flex items-center gap-1 rounded-full border border-current/40 px-2 py-0.5 text-[8px] uppercase tracking-[0.1em] hover:opacity-80"
+            >
+              <RefreshCw size={9} aria-hidden="true" />
+              Retry now
+            </button>
           </span>
         ) : null}
       </div>

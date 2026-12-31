@@ -1,0 +1,32 @@
+appId: studio.threadform.app
+productName: THREADFORM
+copyright: Copyright © 2026 THREADFORM
+compression: normal
+directories:
+  output: dist-desktop
+  buildResources: build
+files:
+  - electron/**/*
+  - package.json
+  - build/icon.png
+  - build/icon.ico
+  - "!node_modules/**"
+extraMetadata:
+  main: electron/main.cjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: THREADFORM-Setup-${version}-x64.${ext}
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: THREADFORM
+  uninstallDisplayName: THREADFORM
+  deleteAppDataOnUninstall: false

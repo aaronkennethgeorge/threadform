@@ -10,6 +10,7 @@ the AI artwork: if Gemini is unavailable, the API error is reported clearly.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -488,6 +489,13 @@ async def _record_usage(ctx: AppContext, usage: Usage) -> None:
 
 
 async def run_session_blend(ctx: AppContext, code: str) -> None:
+    """BLEND ALL entry point. Shares the heavy-work slot with garment jobs so
+    canvas flattening and AI image generation cannot pile up in memory."""
+    async with ctx.generation_slots:
+        await _run_session_blend(ctx, code)
+
+
+async def _run_session_blend(ctx: AppContext, code: str) -> None:
     """BLEND ALL: flatten shared canvas -> Gemini analysis -> Gemini textile art.
 
     No procedural or mock artwork is substituted on failure. The original
@@ -555,7 +563,8 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
                 "updatedAt": now_iso(),
             },
         )
-        combined_png = flatten_shared_canvas(layers, controls, seed=seed)
+        # Canvas flattening is CPU work; keep the event loop free for /health.
+        combined_png = await asyncio.to_thread(flatten_shared_canvas, layers, controls, seed=seed)
         combined_path = f"sketches/collages/{code}/combined-v{version}-{token}.png"
         combined_url = await ctx.storage.put_bytes(combined_path, combined_png, "image/png")
         combined_created_at = now_iso()
@@ -614,7 +623,9 @@ async def run_session_blend(ctx: AppContext, code: str) -> None:
         )
         artwork.usage.operation = "generate_collage_artwork"
         await _record_usage(ctx, artwork.usage)
-        final_bytes, final_width, final_height = normalise_final_artwork(artwork.data)
+        final_bytes, final_width, final_height = await asyncio.to_thread(
+            normalise_final_artwork, artwork.data
+        )
 
         await ctx.repo.update_session(
             code,

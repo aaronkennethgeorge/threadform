@@ -27,6 +27,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { UPLOAD_ACCEPT_ATTRIBUTE, UPLOAD_ACCEPTED_TYPES, UPLOAD_MAX_BYTES } from "@/lib/constants";
+import { collabDraftKey, removeDraft, saveDraft } from "@/lib/local-drafts";
+import { logSafe, safeLocalGet, type DraftStorageResult } from "@/lib/resilience";
 
 const CANVAS_WIDTH = 900;
 const CANVAS_HEIGHT = 1125;
@@ -77,7 +79,103 @@ interface PatternParams {
 export interface CollabCanvasHandle {
   exportPng: () => Promise<File | null>;
   clearCanvas: () => void;
+  /** Clear the working layer after the server confirmed the save. */
+  markLayerSaved: () => void;
   hasContent: () => boolean;
+}
+
+export interface CollabDraftState {
+  hasLocalDraft: boolean;
+  savedLocally: boolean;
+  restored: boolean;
+  storage: DraftStorageResult | "idle";
+}
+
+interface CollabCanvasProps {
+  /** Session code used for the browser-only draft key. */
+  persistKey?: string;
+  onDraftStateChange?: (state: CollabDraftState) => void;
+}
+
+const DEFAULT_PATTERN_PARAMS: PatternParams = {
+  hue: 262,
+  symmetry: 6,
+  seed: 20,
+  shape: 1,
+  complexity: 4,
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Validate a stored draft before using it; storage content is untrusted input. */
+function parseStoredDraft(raw: string): {
+  mode: Mode;
+  patternParams: PatternParams;
+  elements: CanvasElement[];
+} | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(data) || data.version !== 1) return null;
+  const mode: Mode = data.mode === "patterns" ? "patterns" : "draw";
+  const params = isRecord(data.patternParams) ? data.patternParams : {};
+  const patternParams: PatternParams = {
+    hue: clampNumber(params.hue, 0, 360, DEFAULT_PATTERN_PARAMS.hue),
+    symmetry: Math.round(clampNumber(params.symmetry, 1, 12, DEFAULT_PATTERN_PARAMS.symmetry)),
+    seed: Math.round(clampNumber(params.seed, 1, 999, DEFAULT_PATTERN_PARAMS.seed)),
+    shape: Math.round(clampNumber(params.shape, 0, PATTERN_SHAPES.length - 1, DEFAULT_PATTERN_PARAMS.shape)),
+    complexity: Math.round(clampNumber(params.complexity, 1, 8, DEFAULT_PATTERN_PARAMS.complexity)),
+  };
+  const rawElements = Array.isArray(data.elements) ? data.elements.slice(0, 300) : [];
+  const tools: Tool[] = ["brush", "eraser", "line", "rectangle", "ellipse", "texture"];
+  const textures: TextureId[] = ["grain", "weave", "speckle", "threads"];
+  const elements: CanvasElement[] = [];
+  for (const entry of rawElements) {
+    if (!isRecord(entry)) continue;
+    if (entry.kind === "image") {
+      const src = typeof entry.src === "string" ? entry.src : "";
+      if (!src.startsWith("data:image/") || src.length > 6_000_000) continue;
+      elements.push({
+        kind: "image",
+        src,
+        name: typeof entry.name === "string" ? entry.name.slice(0, 120) : "Uploaded image",
+      });
+      continue;
+    }
+    if (entry.kind !== "stroke") continue;
+    const tool = tools.includes(entry.tool as Tool) ? (entry.tool as Tool) : "brush";
+    const rawPoints = Array.isArray(entry.points) ? entry.points.slice(0, 5000) : [];
+    const points: Point[] = [];
+    for (const point of rawPoints) {
+      if (!isRecord(point)) continue;
+      if (typeof point.x !== "number" || typeof point.y !== "number") continue;
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+      points.push({ x: point.x, y: point.y });
+    }
+    if (points.length === 0) continue;
+    const texture = textures.includes(entry.texture as TextureId) ? (entry.texture as TextureId) : undefined;
+    elements.push({
+      kind: "stroke",
+      tool,
+      colour: typeof entry.colour === "string" ? entry.colour.slice(0, 32) : "#1f1d1b",
+      size: clampNumber(entry.size, 1, 300, 16),
+      opacity: clampNumber(entry.opacity, 0, 1, 1),
+      mirror: Math.round(clampNumber(entry.mirror, 1, 12, 1)),
+      texture: tool === "texture" ? (texture ?? "grain") : undefined,
+      points,
+      seed: Math.round(clampNumber(entry.seed, 1, 2_000_000, 1)),
+    });
+  }
+  return { mode, patternParams, elements };
 }
 
 const SWATCHES = [
@@ -471,13 +569,19 @@ function renderToCanvas(
   if (patternCanvas) ctx.drawImage(patternCanvas, 0, 0);
 }
 
-export const CollabCanvas = forwardRef<CollabCanvasHandle>(function CollabCanvas(_props, ref) {
+export const CollabCanvas = forwardRef<CollabCanvasHandle, CollabCanvasProps>(function CollabCanvas(props, ref) {
+  const { persistKey, onDraftStateChange } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const activePointerRef = useRef<number | null>(null);
   const draftRef = useRef<StrokeElement | null>(null);
   const panRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
+  const restoredRef = useRef(false);
+  const skipPersistRef = useRef(false);
+  const draftCallbackRef = useRef<CollabCanvasProps["onDraftStateChange"]>(onDraftStateChange);
+  draftCallbackRef.current = onDraftStateChange;
+  const [restoredLocal, setRestoredLocal] = useState(false);
 
   const [mode, setMode] = useState<Mode>("patterns");
   const [history, setHistory] = useState<HistoryState>({ past: [], present: [], future: [] });
@@ -500,6 +604,7 @@ export const CollabCanvas = forwardRef<CollabCanvasHandle>(function CollabCanvas
   });
 
   const commitElement = useCallback((element: CanvasElement) => {
+    skipPersistRef.current = false;
     setHistory((prev) => ({
       past: [...prev.past, prev.present],
       present: [...prev.present, element],
@@ -515,6 +620,102 @@ export const CollabCanvas = forwardRef<CollabCanvasHandle>(function CollabCanvas
     const elements = draft ? [...history.present, draft] : history.present;
     renderToCanvas(canvas, elements, imageCacheRef.current, patternCanvas);
   }, [history.present, draft, mode, patternParams]);
+
+  // Restore an unsaved local layer after a reload or a backend outage.
+  useEffect(() => {
+    if (!persistKey) {
+      restoredRef.current = true;
+      return;
+    }
+    const key = collabDraftKey(persistKey);
+    const raw = safeLocalGet(key);
+    if (!raw) {
+      restoredRef.current = true;
+      setRestoredLocal(false);
+      return;
+    }
+    const parsed = parseStoredDraft(raw);
+    if (!parsed) {
+      removeDraft(key);
+      restoredRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    const restore = async () => {
+      for (const element of parsed.elements) {
+        if (element.kind !== "image") continue;
+        try {
+          const image = await loadImage(element.src);
+          if (!cancelled) imageCacheRef.current.set(element.src, image);
+        } catch {
+          // A corrupt embedded image is skipped; the remaining draft still loads.
+        }
+      }
+      if (cancelled) return;
+      restoredRef.current = true;
+      setMode(parsed.mode);
+      setPatternParams(parsed.patternParams);
+      setHistory({ past: [], present: parsed.elements, future: [] });
+      setRestoredLocal(
+        parsed.elements.length > 0 ||
+          (parsed.mode === "patterns" &&
+            JSON.stringify(parsed.patternParams) !== JSON.stringify(DEFAULT_PATTERN_PARAMS)),
+      );
+      logSafe("collab.draft_restored", { elements: parsed.elements.length, mode: parsed.mode });
+    };
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [persistKey]);
+
+  // Keep unsaved work in this browser only. Nothing is sent to the server here.
+  useEffect(() => {
+    if (!persistKey || !restoredRef.current) return;
+    const key = collabDraftKey(persistKey);
+    if (skipPersistRef.current) {
+      skipPersistRef.current = false;
+      removeDraft(key);
+      draftCallbackRef.current?.({
+        hasLocalDraft: false,
+        savedLocally: false,
+        restored: false,
+        storage: "idle",
+      });
+      return;
+    }
+    const hasContentNow =
+      history.present.length > 0 ||
+      (mode === "patterns" && JSON.stringify(patternParams) !== JSON.stringify(DEFAULT_PATTERN_PARAMS));
+    if (!hasContentNow) {
+      removeDraft(key);
+      draftCallbackRef.current?.({
+        hasLocalDraft: false,
+        savedLocally: false,
+        restored: restoredLocal,
+        storage: "idle",
+      });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const result = saveDraft(key, {
+        version: 1,
+        mode,
+        patternParams,
+        elements: history.present,
+      });
+      if (result !== "saved") {
+        logSafe("collab.draft_storage_limited", { result, elements: history.present.length });
+      }
+      draftCallbackRef.current?.({
+        hasLocalDraft: true,
+        savedLocally: result === "saved",
+        restored: restoredLocal,
+        storage: result,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [persistKey, history.present, mode, patternParams, restoredLocal]);
 
   const exportFile = useCallback(async (): Promise<File | null> => {
     const hasCommitted = history.present.length > 0;
@@ -545,14 +746,28 @@ export const CollabCanvas = forwardRef<CollabCanvasHandle>(function CollabCanvas
     }
   }, [mode]);
 
+  const markLayerSaved = useCallback(() => {
+    clearCurrent();
+    setMode("draw");
+    setRestoredLocal(false);
+    if (persistKey) removeDraft(collabDraftKey(persistKey));
+    draftCallbackRef.current?.({
+      hasLocalDraft: false,
+      savedLocally: false,
+      restored: false,
+      storage: "idle",
+    });
+  }, [clearCurrent, persistKey]);
+
   useImperativeHandle(
     ref,
     () => ({
       exportPng: exportFile,
       clearCanvas: clearCurrent,
+      markLayerSaved,
       hasContent: () => history.present.length > 0 || mode === "patterns",
     }),
-    [exportFile, clearCurrent, history.present.length, mode],
+    [exportFile, clearCurrent, markLayerSaved, history.present.length, mode],
   );
 
   const clampZoom = (value: number) => Math.min(4, Math.max(0.5, Math.round(value * 100) / 100));

@@ -31,7 +31,7 @@ export const UPLOAD_ACCEPT_ATTRIBUTE = "image/png,image/jpeg,image/webp";
 
 export const SITE = {
   name: "THREADFORM",
-  tagline: "Where imagination becomes wearable.",
+  tagline: "Draw together. Leave a textile legacy.",
   description:
     "THREADFORM is an experimental AI fashion technology platform. It studies how human sketches can become collaborative garment concepts and Blender previews for projection mapping.",
 } as const;

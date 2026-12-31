@@ -23,6 +23,7 @@ import {
 import { CategorySelector } from "@/components/upload/CategorySelector";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Loader";
+import { SafeImage } from "@/components/ui/SafeImage";
 import {
   ApiError,
   getGarmentById,
@@ -31,6 +32,8 @@ import {
   submitStudioSketch,
 } from "@/lib/api";
 import { UPLOAD_ACCEPT_ATTRIBUTE, UPLOAD_ACCEPTED_TYPES, UPLOAD_MAX_BYTES } from "@/lib/constants";
+import { removeDraft, saveDraft, SKETCH_DRAFT_KEY } from "@/lib/local-drafts";
+import { backoffDelay, isProbablyOffline, logSafe, safeLocalGet } from "@/lib/resilience";
 import type { Garment, GenerationJob, Sketch, SketchAnalysis, SketchCategory } from "@/lib/types";
 
 const CANVAS_WIDTH = 900;
@@ -235,6 +238,96 @@ function isFinal(status: GenerationJob["status"]): boolean {
   return status === "completed" || status === "failed";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+interface ParsedSketchDraft {
+  front: CanvasElement[];
+  back: CanvasElement[];
+  title: string;
+  category: SketchCategory | "";
+  prompt: string;
+  contributorName: string;
+}
+
+const SKETCH_CATEGORIES_SAFE: SketchCategory[] = [
+  "outerwear",
+  "dresses",
+  "knitwear",
+  "tailoring",
+  "bottoms",
+  "accessories",
+];
+
+function parseElements(raw: unknown): CanvasElement[] {
+  if (!Array.isArray(raw)) return [];
+  const tools: Tool[] = ["pencil", "brush", "eraser", "line", "rectangle", "ellipse"];
+  const elements: CanvasElement[] = [];
+  for (const entry of raw.slice(0, 300)) {
+    if (!isRecord(entry)) continue;
+    if (entry.kind === "image") {
+      const src = typeof entry.src === "string" ? entry.src : "";
+      if (!src.startsWith("data:image/") || src.length > 6_000_000) continue;
+      elements.push({
+        kind: "image",
+        src,
+        name: typeof entry.name === "string" ? entry.name.slice(0, 120) : "Uploaded image",
+      });
+      continue;
+    }
+    if (entry.kind !== "stroke") continue;
+    const tool = tools.includes(entry.tool as Tool) ? (entry.tool as Tool) : "pencil";
+    const rawPoints = Array.isArray(entry.points) ? entry.points.slice(0, 5000) : [];
+    const points: Point[] = [];
+    for (const point of rawPoints) {
+      if (!isRecord(point)) continue;
+      if (typeof point.x !== "number" || typeof point.y !== "number") continue;
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+      points.push({
+        x: point.x,
+        y: point.y,
+        pressure: clampNumber(point.pressure, 0, 1, 0.5),
+      });
+    }
+    if (points.length === 0) continue;
+    elements.push({
+      kind: "stroke",
+      tool,
+      colour: typeof entry.colour === "string" ? entry.colour.slice(0, 32) : "#1f1d1b",
+      size: clampNumber(entry.size, 1, 200, 6),
+      points,
+    });
+  }
+  return elements;
+}
+
+/** Validate a stored sketch draft before use; browser storage is untrusted input. */
+function parseSketchDraft(raw: string): ParsedSketchDraft | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(data) || data.version !== 1) return null;
+  const category = SKETCH_CATEGORIES_SAFE.includes(data.category as SketchCategory)
+    ? (data.category as SketchCategory)
+    : "";
+  return {
+    front: parseElements(data.front),
+    back: parseElements(data.back),
+    title: typeof data.title === "string" ? data.title.slice(0, 200) : "",
+    category,
+    prompt: typeof data.prompt === "string" ? data.prompt.slice(0, 600) : "",
+    contributorName: typeof data.contributorName === "string" ? data.contributorName.slice(0, 60) : "",
+  };
+}
+
 function artworkLabel(blueprintMode: string | null | undefined, artworkMode: string | null | undefined): string {
   if (blueprintMode === "mock") return "Mock pipeline · no AI";
   if (artworkMode === "procedural") return "AI design · procedural artwork";
@@ -277,6 +370,11 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
   const [submittedSketches, setSubmittedSketches] = useState<Sketch[]>([]);
   const [job, setJob] = useState<GenerationJob | null>(null);
   const [resultGarment, setResultGarment] = useState<Garment | null>(null);
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saved" | "quota" | "unavailable">("idle");
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [pollNonce, setPollNonce] = useState(0);
+  const [pollStalled, setPollStalled] = useState(false);
+  const sketchRestoredRef = useRef(false);
 
   const current = sides[activeSide];
   const currentCount = current.present.length;
@@ -299,31 +397,129 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
     renderCanvas(canvas, elements, imageCacheRef.current);
   }, [current.present, draft]);
 
-  // Poll the submitted job until it completes or fails.
+  // Restore an unsaved solo sketch after a reload or backend outage.
+  useEffect(() => {
+    const raw = safeLocalGet(SKETCH_DRAFT_KEY);
+    if (!raw) {
+      sketchRestoredRef.current = true;
+      return;
+    }
+    const parsed = parseSketchDraft(raw);
+    if (!parsed) {
+      removeDraft(SKETCH_DRAFT_KEY);
+      sketchRestoredRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    const restore = async () => {
+      for (const element of [...parsed.front, ...parsed.back]) {
+        if (element.kind !== "image") continue;
+        try {
+          const image = await loadImage(element.src);
+          if (!cancelled) imageCacheRef.current.set(element.src, image);
+        } catch {
+          // Skip a corrupt embedded image; keep the rest of the draft.
+        }
+      }
+      if (cancelled) return;
+      sketchRestoredRef.current = true;
+      setSides({
+        front: { past: [], present: parsed.front, future: [] },
+        back: { past: [], present: parsed.back, future: [] },
+      });
+      setTitle(parsed.title);
+      setCategory(parsed.category);
+      setPrompt(parsed.prompt);
+      setContributorName(parsed.contributorName);
+      setDraftRestored(parsed.front.length + parsed.back.length > 0 || Boolean(parsed.title || parsed.prompt));
+      logSafe("sketch.draft_restored", { front: parsed.front.length, back: parsed.back.length });
+    };
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Save unsaved drawing work in this browser only. The server only receives a
+  // sketch when the user presses Submit Sketch and the request succeeds.
+  useEffect(() => {
+    if (!sketchRestoredRef.current) return;
+    const hasContent = sides.front.present.length > 0 || sides.back.present.length > 0;
+    const hasMeta = Boolean(title.trim() || category || prompt.trim() || contributorName.trim());
+    if (!hasContent && !hasMeta) {
+      removeDraft(SKETCH_DRAFT_KEY);
+      setDraftStatus("idle");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const result = saveDraft(SKETCH_DRAFT_KEY, {
+        version: 1,
+        front: sides.front.present,
+        back: sides.back.present,
+        title,
+        category,
+        prompt,
+        contributorName,
+      });
+      if (result === "saved") {
+        setDraftStatus("saved");
+      } else {
+        setDraftStatus(result === "quota" ? "quota" : "unavailable");
+        logSafe("sketch.draft_storage_limited", { result });
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [sides, title, category, prompt, contributorName]);
+
+  // Poll the submitted job until it completes or fails. Polling backs off and
+  // stops after repeated failures so the UI never spins forever.
   useEffect(() => {
     if (!job || !submissionPersisted || isFinal(job.status)) return;
     const jobId = job.id;
     let cancelled = false;
     let failures = 0;
-    const timer = window.setInterval(async () => {
+    let timer: number | null = null;
+    setPollStalled(false);
+
+    function schedule(ms: number) {
+      if (cancelled) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void poll(), ms);
+    }
+
+    async function poll() {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(5000);
+        return;
+      }
       try {
         const next = await getGenerationStatus(jobId);
         if (cancelled) return;
         failures = 0;
         setJob(next);
-      } catch {
+        schedule(1500);
+      } catch (err) {
+        if (cancelled) return;
         failures += 1;
-        if (failures >= 4 && !cancelled) {
-          window.clearInterval(timer);
-          setSubmitError("Lost contact with the backend while checking progress. The job may still be running.");
+        if (failures >= 4) {
+          setPollStalled(true);
+          setSubmitError(
+            "Lost contact with the backend while checking progress. The job may still be running. Press Retry progress to check again.",
+          );
+          logSafe("sketch.poll_stalled", { status: err instanceof ApiError ? err.status : 0 });
+          return;
         }
+        schedule(backoffDelay(failures, 1500, 6000));
       }
-    }, 1500);
+    }
+
+    schedule(1500);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [job, submissionPersisted]);
+  }, [job?.id, job?.status, submissionPersisted, pollNonce]);
 
   // Once the job completes, load the new garment preview and analysis record.
   useEffect(() => {
@@ -554,6 +750,11 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
       return;
     }
 
+    if (backendConnected && isProbablyOffline()) {
+      setSubmitError("You are offline. Your sketch is saved on this device. Reconnect and press Submit Sketch again.");
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError(null);
     setMockNotice(null);
@@ -562,6 +763,7 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
     setResultGarment(null);
     setSubmittedSketches([]);
     setSubmissionPersisted(false);
+    setPollStalled(false);
 
     try {
       const frontFile = hasFront ? await exportSideFile("front") : undefined;
@@ -579,11 +781,25 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
       onSketchesReady?.(submission.sketches);
       setJob(submission.job);
       setSubmissionPersisted(submission.persisted);
-      if (!submission.persisted) setMockNotice(submission.notice);
+      if (submission.persisted) {
+        // Server confirmed the save: the local draft is no longer pending.
+        removeDraft(SKETCH_DRAFT_KEY);
+        setDraftRestored(false);
+        setDraftStatus("idle");
+        logSafe("sketch.submitted", { sketches: submission.sketches.length, mock: submission.mock });
+      } else {
+        setMockNotice(submission.notice);
+      }
     } catch (error) {
+      logSafe("sketch.submit_failed", {
+        status: error instanceof ApiError ? error.status : 0,
+        code: error instanceof ApiError ? error.code : "unknown",
+      });
       setSubmitError(
         error instanceof ApiError
-          ? error.message
+          ? error.code === "network_error" || error.code === "timeout"
+            ? `${error.message} Your sketch is still saved on this device.`
+            : error.message
           : error instanceof Error
             ? error.message
             : "The sketch could not be submitted. Try again.",
@@ -601,7 +817,7 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
     : -1;
   const failedIndex = job?.status === "failed" ? Math.max(0, stageIndex(job.stage)) : -1;
   const progress = Math.max(0, Math.min(100, job?.progress ?? 0));
-  const running = job !== null && submissionPersisted && !isFinal(job.status);
+  const running = job !== null && submissionPersisted && !isFinal(job.status) && !pollStalled;
   const canUndo = current.past.length > 0;
   const canRedo = current.future.length > 0;
   const analyses: SketchAnalysis[] = job?.analyses ?? [];
@@ -931,7 +1147,37 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
               ) : null}
 
               {mockNotice ? <Notice tone="accent">{mockNotice}</Notice> : null}
+              {draftRestored ? (
+                <Notice tone="accent">
+                  Restored your unsaved sketch draft from this device. It is not on the server yet. Press Submit Sketch
+                  to send it.
+                </Notice>
+              ) : null}
+              {draftStatus === "saved" ? (
+                <p role="status" className="font-mono text-[9px] uppercase tracking-[0.14em] text-bone-faint">
+                  Draft saved on this device · not yet submitted
+                </p>
+              ) : draftStatus === "quota" || draftStatus === "unavailable" ? (
+                <Notice tone="accent">
+                  This browser could not save a local draft (storage is full or blocked). Keep this tab open until you
+                  submit your sketch.
+                </Notice>
+              ) : null}
               {submitError ? <Notice tone="error">{submitError}</Notice> : null}
+              {pollStalled ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPollStalled(false);
+                    setSubmitError(null);
+                    setPollNonce((value) => value + 1);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/20 px-4 py-3 font-mono text-[10px] uppercase tracking-[0.14em] text-bone transition-colors hover:border-white/50"
+                >
+                  <Loader2 size={13} aria-hidden="true" />
+                  Retry progress check
+                </button>
+              ) : null}
 
               <div className="mt-auto border-t border-line pt-5">
                 <Button
@@ -1136,9 +1382,10 @@ export function SketchStudio({ onGarmentReady, onSketchesReady, onOpenDesign }: 
                           <div className="relative aspect-[4/5] overflow-hidden border border-line bg-ink">
                             {/* Backend preview image; next/image cannot optimise unknown remote hosts at runtime. */}
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
+                            <SafeImage
                               src={resultGarment.conceptImageUrl}
                               alt={`Blender preview for ${job.blueprint.garment_name}`}
+                              fallbackLabel="Preview unavailable"
                               className="h-full w-full object-cover"
                             />
                           </div>

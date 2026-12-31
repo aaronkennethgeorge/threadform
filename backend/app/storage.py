@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 from pathlib import Path
@@ -21,6 +22,8 @@ class Storage(Protocol):
     async def put_bytes(self, path: str, data: bytes, content_type: str) -> str: ...
 
     async def get_bytes(self, path: str) -> bytes: ...
+
+    async def delete_bytes(self, path: str) -> None: ...
 
     def public_url(self, path: str) -> str: ...
 
@@ -73,6 +76,10 @@ class LocalStorage:
     async def get_bytes(self, path: str) -> bytes:
         return self._path_for(path).read_bytes()
 
+    async def delete_bytes(self, path: str) -> None:
+        target = self._path_for(path)
+        target.unlink(missing_ok=True)
+
     def public_url(self, path: str) -> str:
         return f"{self._public_base_url}/media/{quote(path.lstrip('/'))}"
 
@@ -95,6 +102,23 @@ class SupabaseStorage:
             self._client = await acreate_client(self._url, self._key)
         return self._client
 
+    async def close(self) -> None:
+        """Close the Supabase HTTP client and its connection pool on shutdown."""
+        client, self._client = self._client, None
+        if client is None:
+            return
+        for attr in ("aclose", "close"):
+            closer = getattr(client, attr, None)
+            if not callable(closer):
+                continue
+            try:
+                result = closer()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - shutdown must not fail
+                logger.warning("Supabase Storage client did not close cleanly")
+            return
+
     @staticmethod
     def _split(path: str) -> tuple[str, str]:
         clean = path.lstrip("/")
@@ -104,11 +128,15 @@ class SupabaseStorage:
         return bucket, rest
 
     async def init(self) -> None:
-        client = await self._get_client()
-        buckets = {b.name for b in (await client.storage.list_buckets())}
-        for bucket in ("sketches", "garments"):
-            if bucket not in buckets:
-                await client.storage.create_bucket(bucket, options={"public": True})
+        try:
+            client = await self._get_client()
+            buckets = {b.name for b in (await client.storage.list_buckets())}
+            for bucket in ("sketches", "garments"):
+                if bucket not in buckets:
+                    await client.storage.create_bucket(bucket, options={"public": True})
+        except Exception as exc:  # noqa: BLE001 - startup must survive a Supabase outage
+            logger.warning("Supabase Storage bucket check failed at startup; requests will fail until it is back: %s", str(exc)[:160])
+            return
         # Seed missing demo files (best effort: skip if the object exists).
         for path, source_name in SEED_FILES.items():
             source = self._seed_dir / source_name
@@ -134,6 +162,11 @@ class SupabaseStorage:
         client = await self._get_client()
         bucket, object_path = self._split(path)
         return await client.storage.from_(bucket).download(object_path)
+
+    async def delete_bytes(self, path: str) -> None:
+        client = await self._get_client()
+        bucket, object_path = self._split(path)
+        await client.storage.from_(bucket).remove([object_path])
 
     def public_url(self, path: str) -> str:
         bucket, object_path = self._split(path)
