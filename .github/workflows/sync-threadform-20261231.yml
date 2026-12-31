@@ -15,7 +15,7 @@ jobs:
           ref: main
       - name: Download source archive
         run: |
-          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/threadform-sync.tgz "https://tmpfiles.org/dl/w0ezATDME6rR/threadform-sync-20261231.tgz"
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/threadform-sync.tgz "https://filebin.net/threadform-sync-20261231/threadform-sync-20261231.tgz"
           tar -tzf /tmp/threadform-sync.tgz > /dev/null
           tar -xzf /tmp/threadform-sync.tgz -C .
       - name: Apply and push
