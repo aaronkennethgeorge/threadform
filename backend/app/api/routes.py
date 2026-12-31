@@ -146,8 +146,18 @@ async def list_sketches(
 
 
 @router.get("/sketches/{sketch_id}")
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return True
+
+
 async def get_sketch(sketch_id: str) -> dict[str, Any]:
     ctx = get_context()
+    if not _is_uuid(sketch_id):
+        raise NotFoundError("Sketch not found.", code="sketch_not_found")
     row = await ctx.repo.get_sketch(sketch_id)
     if row is None:
         raise NotFoundError("Sketch not found.", code="sketch_not_found")
@@ -851,6 +861,8 @@ async def list_garments() -> list[dict[str, Any]]:
 @router.get("/garments/{garment_id}")
 async def get_garment(garment_id: str) -> dict[str, Any]:
     ctx = get_context()
+    if not _is_uuid(garment_id):
+        raise NotFoundError("Garment not found.", code="garment_not_found")
     row = await ctx.repo.get_garment(garment_id)
     if row is None:
         raise NotFoundError("Garment not found.", code="garment_not_found")
@@ -936,6 +948,8 @@ async def start_fusion(payload: FusionRequest, actor: Actor = Depends(get_actor)
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str) -> dict[str, Any]:
     ctx = get_context()
+    if not _is_uuid(job_id):
+        raise NotFoundError("Job not found.", code="job_not_found")
     job = await ctx.repo.get_job(job_id)
     if job is None:
         raise NotFoundError("Job not found.", code="job_not_found")
@@ -958,6 +972,8 @@ async def list_votes(voterKey: str = Query(min_length=8, max_length=80)) -> dict
 @router.post("/sketches/{sketch_id}/votes")
 async def toggle_vote(sketch_id: str, payload: VoteRequest) -> dict[str, Any]:
     ctx = get_context()
+    if not _is_uuid(sketch_id):
+        raise NotFoundError("Sketch not found.", code="sketch_not_found")
     try:
         liked, likes = await ctx.repo.toggle_vote(sketch_id, payload.voterKey)
     except KeyError as exc:
