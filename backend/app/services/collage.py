@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import random
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, UnidentifiedImageError
@@ -130,15 +131,16 @@ def _prepared_layer_overlay(
 ) -> tuple[Image.Image, str]:
     composition = str(controls.get("composition") or "balanced")
     comp_scale = {"balanced": 1.0, "layered": 1.08, "bold": 1.25, "airy": 0.86}.get(composition, 1.0)
-    seed = _stable(f"{item.id}:{index}")
-    angle = ((seed % 25) - 12) + (18 if echo else 0)
+    seed = _stable(f"{item.id}:{index}:{total}")
+    angle = ((seed % 41) - 20) + (16 if echo else 0)
     if echo:
         angle = -angle
+    # Every layer is large enough to overlap the others in one shared mass.
     factor = min(
-        (COMBINED_WIDTH * 0.64 * comp_scale) / max(1, layer.width),
-        (COMBINED_HEIGHT * 0.68 * comp_scale) / max(1, layer.height),
+        (COMBINED_WIDTH * 0.56 * comp_scale) / max(1, layer.width),
+        (COMBINED_HEIGHT * 0.58 * comp_scale) / max(1, layer.height),
     )
-    factor = _clamp(factor * (0.9 + (seed % 20) / 100.0), 0.08, 4.0)
+    factor = _clamp(factor * (0.86 + (seed % 22) / 100.0), 0.08, 4.0)
     width = max(48, int(layer.width * factor))
     height = max(48, int(layer.height * factor))
     resized = layer.resize((width, height), Image.Resampling.LANCZOS)
@@ -154,7 +156,7 @@ def _prepared_layer_overlay(
         * (0.58 + 0.42 * global_intensity)
     )
     if echo:
-        base_alpha *= 0.46
+        base_alpha *= 0.32
     base_alpha = _clamp(base_alpha, 0.0, 1.0)
     if base_alpha <= 0.004:
         return Image.new("RGBA", (COMBINED_WIDTH, COMBINED_HEIGHT), (0, 0, 0, 0)), "normal"
@@ -166,26 +168,91 @@ def _prepared_layer_overlay(
     prepared = rgb.convert("RGBA")
     prepared.putalpha(rotated.getchannel("A").point(lambda value: int(value * base_alpha)))
 
-    offset_scale = 1.22 if composition == "airy" else 1.0
-    columns = max(2, round(total**0.5))
-    grid_x = ((index % columns) - (columns - 1) / 2) / max(1, columns)
-    grid_y = ((index // columns) - max(0, (total - 1) // columns) / 2) / max(1, columns)
-    jitter_x = rng.uniform(-0.035, 0.035) * COMBINED_WIDTH
-    jitter_y = rng.uniform(-0.03, 0.03) * COMBINED_HEIGHT
-    centre_x = COMBINED_WIDTH / 2 + (grid_x * 1.15 + rng.uniform(-0.06, 0.06)) * COMBINED_WIDTH * offset_scale + jitter_x
-    centre_y = COMBINED_HEIGHT / 2 + (grid_y * 1.05 + rng.uniform(-0.05, 0.05)) * COMBINED_HEIGHT * offset_scale + jitter_y
+    # Overlap every drawing around the centre in a tight spiral. There are no
+    # grid cells or separate boxes: each layer crosses and blends with others.
+    spiral_scale = {"balanced": 1.0, "layered": 1.12, "bold": 0.72, "airy": 1.35}.get(composition, 1.0)
+    if total <= 1:
+        centre_x, centre_y = COMBINED_WIDTH / 2, COMBINED_HEIGHT / 2
+    else:
+        progress = (index + 1) / total
+        theta = index * 2.399963 + (seed % 360) * math.pi / 180.0 * 0.15
+        radius = (0.22 + 0.42 * math.sqrt(progress)) * spiral_scale
+        if echo:
+            theta += 2.4
+            radius *= 1.25
+        centre_x = (
+            COMBINED_WIDTH / 2
+            + math.cos(theta) * radius * COMBINED_WIDTH * 0.62
+            + rng.uniform(-0.025, 0.025) * COMBINED_WIDTH
+        )
+        centre_y = (
+            COMBINED_HEIGHT / 2
+            + math.sin(theta) * radius * COMBINED_HEIGHT * 0.48
+            + rng.uniform(-0.02, 0.02) * COMBINED_HEIGHT
+        )
     left = int(round(centre_x - prepared.width / 2))
     top = int(round(centre_y - prepared.height / 2))
     full = Image.new("RGBA", (COMBINED_WIDTH, COMBINED_HEIGHT), (0, 0, 0, 0))
-    full.paste(prepared, (left, top), prepared)
-    mode = BLEND_MODES[(seed + index) % len(BLEND_MODES)]
+    # Paste without a mask: prepared already carries its own alpha, and using it
+    # as a mask too would square the opacity and wash the colours out.
+    full.paste(prepared, (left, top))
+    # Prefer modes that keep each contributor's colours recognisable on the
+    # light paper ground. Overlay/hard-light wash colours out on light grounds.
+    layer_modes = ("normal", "multiply", "normal", "darken")
+    mode = layer_modes[(seed + index) % len(layer_modes)]
     if echo:
-        mode = "soft_light" if mode != "soft_light" else "screen"
+        mode = "multiply"
     return full, mode
 
 
+def _layer_colour(image: Image.Image) -> tuple[int, int, int] | None:
+    """Average visible colour of a layer, composited on the paper ground."""
+    try:
+        rgb = Image.new("RGB", image.size, PAPER)
+        rgb.paste(image, (0, 0), image.getchannel("A"))
+        pixel = rgb.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+        return (int(pixel[0]), int(pixel[1]), int(pixel[2]))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _connect_layers(canvas: Image.Image, colours: list[tuple[int, int, int]], rng: random.Random) -> None:
+    """Draw soft flowing ribbons that tie the drawings into one artwork."""
+    if len(colours) < 2:
+        return
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = canvas.size
+    accents = colours[:4]
+    for index, colour in enumerate(accents):
+        if index % 2 == 0:
+            start = (rng.uniform(-0.08, 0.2) * width, rng.uniform(0.05, 0.95) * height)
+            end = (rng.uniform(0.8, 1.08) * width, rng.uniform(0.05, 0.95) * height)
+        else:
+            start = (rng.uniform(0.05, 0.95) * width, rng.uniform(-0.08, 0.2) * height)
+            end = (rng.uniform(0.05, 0.95) * width, rng.uniform(0.8, 1.08) * height)
+        control = (
+            width / 2 + rng.uniform(-0.28, 0.28) * width,
+            height / 2 + rng.uniform(-0.24, 0.24) * height,
+        )
+        points: list[tuple[float, float]] = []
+        for step in range(41):
+            t = step / 40
+            x = (1 - t) ** 2 * start[0] + 2 * (1 - t) * t * control[0] + t**2 * end[0]
+            y = (1 - t) ** 2 * start[1] + 2 * (1 - t) * t * control[1] + t**2 * end[1]
+            points.append((x, y))
+        alpha = rng.randint(34, 70)
+        line_width = rng.randint(7, 18)
+        draw.line(points, fill=(*colour, alpha), width=line_width, joint="curve")
+        for step in range(2, 40, 4):
+            x, y = points[step]
+            radius = rng.uniform(1.8, 3.4)
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=(*colour, alpha + 40))
+    canvas.paste(Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB"))
+
+
 def flatten_shared_canvas(layers: list[CollageInput], controls: dict, *, seed: str) -> bytes:
-    """Combine every contribution into the complete shared canvas (PNG bytes)."""
+    """Combine every contribution into ONE unified shared canvas (PNG bytes)."""
     rng = random.Random(seed)
     canvas = _ground(rng)
     prepared: list[tuple[int, CollageInput, Image.Image]] = []
@@ -196,7 +263,7 @@ def flatten_shared_canvas(layers: list[CollageInput], controls: dict, *, seed: s
             continue
 
     composition = str(controls.get("composition") or "balanced")
-    for position, (index, item, image) in enumerate(prepared):
+    for index, item, image in prepared:
         overlay, mode = _prepared_layer_overlay(
             image,
             index=index,
@@ -206,7 +273,7 @@ def flatten_shared_canvas(layers: list[CollageInput], controls: dict, *, seed: s
             rng=rng,
         )
         _paste_blend(canvas, overlay, mode)
-        if composition == "layered" and len(prepared) <= 12:
+        if len(prepared) > 1 and composition == "layered" and len(prepared) <= 12:
             echo_overlay, echo_mode = _prepared_layer_overlay(
                 image,
                 index=index,
@@ -217,6 +284,13 @@ def flatten_shared_canvas(layers: list[CollageInput], controls: dict, *, seed: s
                 echo=True,
             )
             _paste_blend(canvas, echo_overlay, echo_mode)
+
+    colours: list[tuple[int, int, int]] = []
+    for _, _, image in prepared:
+        colour = _layer_colour(image)
+        if colour is not None and all(sum(abs(a - b) for a, b in zip(colour, seen)) > 45 for seen in colours):
+            colours.append(colour)
+    _connect_layers(canvas, colours, rng)
 
     buffer = io.BytesIO()
     canvas.save(buffer, format="PNG", compress_level=6)

@@ -801,11 +801,30 @@ export async function updateCollabSettings(
   });
 }
 
-export async function blendCollabSession(code: string): Promise<CollabSession> {
+export async function blendCollabSession(
+  code: string,
+  options: { variationCount?: number; patternStyle?: string } = {},
+): Promise<CollabSession> {
   requireCollabBackend();
   return request<CollabSession>(`/sessions/${encodeURIComponent(code)}/blend`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      variationCount: options.variationCount,
+      patternStyle: options.patternStyle,
+    }),
   });
+}
+
+export async function setCollabFavouriteVariation(
+  code: string,
+  variationId: string,
+): Promise<CollabSession> {
+  requireCollabBackend();
+  return request<CollabSession>(
+    `/sessions/${encodeURIComponent(code)}/variations/${encodeURIComponent(variationId)}/favourite`,
+    { method: "POST" },
+  );
 }
 
 /* -------------------------------------------------------------------------- */

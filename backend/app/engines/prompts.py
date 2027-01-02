@@ -137,10 +137,27 @@ def build_collage_prompt(inputs: list[CollageInput], theme: str | None, controls
         if complete
         else "Harmonise the attached participant artwork layers into ONE abstract textile collage.\n"
     )
+    style_label = str(controls.get("patternStyleLabel") or "").strip()
+    style_brief = str(controls.get("patternStyleBrief") or "").strip()
+    variation_index = int(controls.get("variationIndex") or 0) + 1
+    variation_count = max(1, int(controls.get("variationCount") or 1))
+    variation_directive = str(controls.get("variationDirective") or "").strip()
+    variation_block = ""
+    if style_label or variation_count > 1:
+        variation_block = (
+            f"Pattern style: {style_label or 'freely chosen'}. {style_brief}\n"
+            f"This is variation {variation_index} of {variation_count} from the SAME combined canvas. {variation_directive}\n"
+            "Every variation must be genuinely different in composition, pattern arrangement, textures, shapes and\n"
+            "artistic interpretation. Never just recolour an earlier variation.\n"
+        )
     return (
         lead
         + "This is abstract textile art, not clothing design.\n"
-        "Rules:\n"
+        + variation_block
+        + "Rules:\n"
+        "- Combine ALL participants' shapes, colours, patterns, textures and marks into ONE unified artwork.\n"
+        "- Blend and connect the drawings creatively; preserve recognisable elements of each contributor.\n"
+        "- Never place the drawings in separate boxes, grid cells or panels.\n"
         "- Analyse the complete attached canvas in detail: describe actual visible marks, motifs, rhythm, visual weight and negative space in visual_analysis.\n"
         "- colour_analysis: name the observed colours and explain how to balance and harmonise them without erasing the participants' colours.\n"
         "- Propose how to elevate the canvas into premium abstract textile artwork; this is an art-direction brief for image generation, not a generic summary.\n"
@@ -160,9 +177,25 @@ def build_collage_artwork_prompt(direction: dict[str, Any], theme: str | None, c
     colours = str(direction.get("colour_analysis") or "").strip()
     texture_plan = direction.get("texture_plan") or []
     design_direction = direction.get("design_direction") or []
+    style_label = str(controls.get("patternStyleLabel") or "").strip()
+    style_brief = str(controls.get("patternStyleBrief") or "").strip()
+    variation_index = int(controls.get("variationIndex") or 0) + 1
+    variation_count = max(1, int(controls.get("variationCount") or 1))
+    variation_directive = str(controls.get("variationDirective") or "").strip()
+    variation_block = (
+        f"Pattern style: {style_label or 'freely chosen'}. {style_brief}\n"
+        f"This is variation {variation_index} of {variation_count} made from the SAME combined collaborative canvas. "
+        f"{variation_directive}\n"
+        "This variation must differ clearly from the other variations in composition, pattern arrangement, textures,\n"
+        "shapes and artistic interpretation — not only in colour.\n"
+    )
     return (
         "Transform the attached COMPLETE combined participant canvas (image 1) into a finished, museum-quality,\n"
-        "visually stunning 2D abstract textile artwork. Preserve the participants' creative ideas, motifs and marks:\n"
+        "single unified artwork. Blend and connect every participant's shapes, colours, patterns, textures and marks\n"
+        "into ONE cohesive 2D fashion-art composition. Preserve recognisable elements from different contributors.\n"
+        "Never place the sketches in separate boxes, grid cells or panels.\n"
+        + variation_block
+        + "Create a visually stunning 2D abstract textile artwork. Preserve the participants' creative ideas, motifs and marks:\n"
         "keep their distinctive shapes, lines, rhythms and colour identity recognisable, then elevate the result with\n"
         "sophisticated colour harmony, rich layered depth, tactile woven textile texture, continuous intricate patterns,\n"
         "refined edges and gallery-level editorial composition. Reinterpret the input in a luxurious textile medium:\n"

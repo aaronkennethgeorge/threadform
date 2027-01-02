@@ -18,6 +18,7 @@ from app.errors import AppError, ConflictError, NotFoundError, RateLimitError, V
 from app.repositories.base import ACTIVE_JOB_STATUSES, filter_and_paginate_sketches
 from app.schemas import (
     SKETCH_CATEGORIES,
+    CollabBlendRequest,
     FusionRequest,
     SessionCreateRequest,
     SessionJoinRequest,
@@ -508,6 +509,10 @@ async def create_collab_session(
         "participants": [participant],
         "contributions": [],
         "blendSettings": dict(collab.DEFAULT_SETTINGS),
+        "variationCount": collab.DEFAULT_VARIATION_COUNT,
+        "patternStyle": collab.DEFAULT_PATTERN_STYLE,
+        "variations": [],
+        "favouriteVariationId": None,
         "blendVersion": 0,
         "artworkStale": False,
         "createdAt": timestamp,
@@ -745,10 +750,21 @@ async def update_collab_settings(
 
 @router.post("/sessions/{code}/blend", status_code=202)
 async def blend_collab_session(
-    code: str, request: Request, actor: Actor = Depends(get_actor)
+    code: str,
+    request: Request,
+    actor: Actor = Depends(get_actor),
+    payload: CollabBlendRequest | None = None,
 ) -> dict[str, Any]:
     ctx = get_context()
     settings = ctx.settings
+    options = payload or CollabBlendRequest()
+    if options.patternStyle not in collab.PATTERN_STYLES:
+        raise ValidationError("Choose a valid pattern style.", code="invalid_pattern_style")
+    if not (collab.VARIATION_COUNT_MIN <= options.variationCount <= collab.VARIATION_COUNT_MAX):
+        raise ValidationError(
+            f"Choose between {collab.VARIATION_COUNT_MIN} and {collab.VARIATION_COUNT_MAX} variations.",
+            code="invalid_variation_count",
+        )
     rate_limit.hit(
         f"collab-blend:{actor.key}",
         limit=settings.max_blends_per_hour,
@@ -784,10 +800,54 @@ async def blend_collab_session(
             "blendErrorCode": None,
             "blendStartedAt": timestamp,
             "blendRequestedBy": actor.key,
+            "variationCount": options.variationCount,
+            "patternStyle": options.patternStyle,
             "updatedAt": timestamp,
         },
     )
     await dispatch_session_blend(ctx, session["code"])
+    return collab.session_public(updated, actor)
+
+
+@router.post("/sessions/{code}/variations/{variation_id}/favourite")
+async def favourite_collab_variation(
+    code: str, variation_id: str, actor: Actor = Depends(get_actor)
+) -> dict[str, Any]:
+    """Pick one generated variation as the group's favourite artwork."""
+    ctx = get_context()
+    session = await _session_or_404(code)
+    _require_collab_participant(session, actor)
+    if session.get("status") == "blending":
+        raise ConflictError("Wait for the current generation to finish.", code="session_blending")
+    variations = [dict(item) for item in (session.get("variations") or []) if isinstance(item, dict)]
+    target = next((item for item in variations if item.get("id") == variation_id), None)
+    if target is None or not target.get("url"):
+        raise NotFoundError("Variation not found.", code="variation_not_found")
+    for item in variations:
+        item["isFavourite"] = item.get("id") == variation_id
+    timestamp = collab.now_iso()
+    final_artwork = collab._final_from_variation(target)
+    history = [dict(entry) for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
+    if history and history[-1].get("version") == target.get("version"):
+        history[-1].update(
+            {
+                "title": target.get("title") or "",
+                "imageUrl": target.get("url") or "",
+                "artDirection": target.get("artDirection") or "",
+                "model": target.get("model") or "",
+                "harmonisationMode": target.get("harmonisationMode") or "gemini",
+            }
+        )
+    updated = await ctx.repo.update_session(
+        session["code"],
+        {
+            "variations": variations,
+            "favouriteVariationId": variation_id,
+            "finalArtwork": final_artwork,
+            "artworkHistory": history,
+            "updatedAt": timestamp,
+        },
+    )
     return collab.session_public(updated, actor)
 
 

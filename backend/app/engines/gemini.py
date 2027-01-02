@@ -370,10 +370,18 @@ class GeminiEngine:
             "in a portrait 4:5 frame. Flat artwork only: no garment, clothing, person, mannequin, "
             "hanger, product mockup, 3D model, frame, border, text, logo or watermark."
         )
+        seed: int | None = None
+        raw_seed = controls.get("variationSeed")
+        if raw_seed is not None:
+            try:
+                seed = int(raw_seed) % 2_147_483_647
+            except (TypeError, ValueError):
+                seed = None
         artwork = await generate_cloudflare_collage_artwork(
             self._settings,
             prompt=instruction,
             combined_canvas=combined_canvas,
+            seed=seed,
         )
         artwork.usage.operation = "generate_collage_artwork"
         logger.info("Collaborative artwork generated with Cloudflare %s", artwork.usage.model)

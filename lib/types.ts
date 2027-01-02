@@ -476,6 +476,27 @@ export interface CollabArtworkHistoryEntry {
   harmonisationMode: string;
 }
 
+export interface CollabVariation {
+  id: string;
+  number: number;
+  url: string;
+  width: number;
+  height: number;
+  mimeType: string;
+  fileSize: number;
+  createdAt?: string;
+  version: number;
+  title: string;
+  artDirection: string;
+  model: string;
+  harmonisationMode: string;
+  engineMode: string;
+  patternStyle: string;
+  patternStyleLabel: string;
+  variationBrief: string;
+  isFavourite: boolean;
+}
+
 export interface CollabSession {
   code: string;
   title: string;
@@ -495,6 +516,11 @@ export interface CollabSession {
   blendErrorCode?: string | null;
   blendVersion: number;
   artworkStale: boolean;
+  variationCount: number;
+  patternStyle: string;
+  patternStyleLabel: string;
+  variations: CollabVariation[];
+  favouriteVariationId: string | null;
   blendedContributionIds: string[];
   combinedCanvas: CollabCombinedCanvas | null;
   finalArtwork: CollabFinalArtwork | null;

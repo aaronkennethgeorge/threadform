@@ -36,6 +36,101 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ONLINE_WINDOW_SECONDS = 28
 DEFAULT_SETTINGS = {"intensity": 65, "opacity": 80, "composition": "balanced"}
 MAX_CONTRIBUTIONS = 60
+PATTERN_STYLES: dict[str, dict[str, str]] = {
+    "abstract-geometric": {
+        "label": "Abstract geometric",
+        "brief": "Build the artwork from intersecting geometric shapes: circles, triangles, arcs, stepped blocks and rhythmic lines with crisp edges.",
+    },
+    "organic-flowing": {
+        "label": "Organic flowing",
+        "brief": "Let shapes grow into soft organic curves, botanical tendrils, water-like flow lines and seamless natural rhythm.",
+    },
+    "experimental-mixed-media": {
+        "label": "Experimental mixed-media",
+        "brief": "Mix collage, torn paper edges, paint splatter, stitch marks and unexpected layered materials in a bold experimental surface.",
+    },
+    "layered-textile": {
+        "label": "Layered textile-inspired",
+        "brief": "Emphasise woven yarn grain, layered fabric strips, embroidery, quilting and rich tactile textile depth.",
+    },
+    "asymmetric": {
+        "label": "Asymmetric compositions",
+        "brief": "Use an intentionally off-centre, asymmetric balance with shifting visual weight, strong diagonals and surprising negative space.",
+    },
+    "bold-editorial": {
+        "label": "Bold editorial",
+        "brief": "Create a confident editorial composition with large-scale focal motifs, dramatic contrast and fashion-magazine energy.",
+    },
+    "surreal": {
+        "label": "Surreal artistic",
+        "brief": "Reimagine the drawings as a dreamlike surreal scene with unexpected scale shifts, floating elements and imaginative associations.",
+    },
+    "minimalist": {
+        "label": "Minimalist",
+        "brief": "Reduce the elements to calm essential shapes, restrained detail, generous quiet space and precise finishing.",
+    },
+}
+DEFAULT_PATTERN_STYLE = "abstract-geometric"
+DEFAULT_VARIATION_COUNT = 2
+VARIATION_COUNT_MIN = 2
+VARIATION_COUNT_MAX = 4
+VARIATION_DIRECTIVES = (
+    "Composition approach: a strong centred focal cluster with outward radial flow and tight overlapping silhouettes.",
+    "Composition approach: a sweeping diagonal movement from corner to corner with interlocking rhythm and layered bands.",
+    "Composition approach: a segmented rhythm of nested shapes and repeating marks, tied together with flowing connectors.",
+    "Composition approach: an open asymmetric layout with a large quiet zone, floating accents and one bold hero motif.",
+)
+
+
+def pattern_style_info(style_id: str | None) -> dict[str, str]:
+    key = style_id if style_id in PATTERN_STYLES else DEFAULT_PATTERN_STYLE
+    return {"id": key, **PATTERN_STYLES[key]}
+
+
+def variation_seed(text: str) -> int:
+    return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16) % 2_147_483_647
+
+
+def _final_from_variation(variation: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "url": variation.get("url") or "",
+        "imagePath": variation.get("imagePath"),
+        "width": variation.get("width") or 0,
+        "height": variation.get("height") or 0,
+        "mimeType": variation.get("mimeType") or "image/png",
+        "fileSize": variation.get("fileSize") or 0,
+        "createdAt": variation.get("createdAt"),
+        "version": variation.get("version") or 1,
+        "harmonisationMode": variation.get("harmonisationMode") or "gemini",
+        "engineMode": variation.get("engineMode") or "live",
+        "model": variation.get("model") or "",
+        "title": variation.get("title") or "",
+        "artDirection": variation.get("artDirection") or "",
+        "harmonisationError": None,
+    }
+
+
+def _public_variation(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": raw.get("id") or "",
+        "number": int(raw.get("number") or 1),
+        "url": raw.get("url") or "",
+        "width": raw.get("width") or 0,
+        "height": raw.get("height") or 0,
+        "mimeType": raw.get("mimeType") or "image/png",
+        "fileSize": raw.get("fileSize") or 0,
+        "createdAt": raw.get("createdAt"),
+        "version": raw.get("version") or 1,
+        "title": raw.get("title") or "",
+        "artDirection": raw.get("artDirection") or "",
+        "model": raw.get("model") or "",
+        "harmonisationMode": raw.get("harmonisationMode") or "gemini",
+        "engineMode": raw.get("engineMode") or "live",
+        "patternStyle": raw.get("patternStyle") or DEFAULT_PATTERN_STYLE,
+        "patternStyleLabel": raw.get("patternStyleLabel") or pattern_style_info(raw.get("patternStyle"))["label"],
+        "variationBrief": raw.get("variationBrief") or "",
+        "isFavourite": bool(raw.get("isFavourite")),
+    }
 
 
 def now_iso() -> str:
@@ -190,6 +285,12 @@ def session_public(session: dict[str, Any], actor: Actor | None = None) -> dict[
     settings = dict(DEFAULT_SETTINGS)
     settings.update(session.get("blendSettings") or {})
 
+    style_id = str(session.get("patternStyle") or DEFAULT_PATTERN_STYLE)
+    variations = [
+        _public_variation(item)
+        for item in (session.get("variations") or [])
+        if isinstance(item, dict) and item.get("url")
+    ]
     return {
         "code": session["code"],
         "title": session.get("title") or "Untitled textile artwork",
@@ -197,6 +298,11 @@ def session_public(session: dict[str, Any], actor: Actor | None = None) -> dict[
         "ownerName": session.get("ownerName") or "Session owner",
         "status": session.get("status") or "collecting",
         "mode": session.get("mode") or "mock",
+        "variationCount": int(session.get("variationCount") or DEFAULT_VARIATION_COUNT),
+        "patternStyle": style_id,
+        "patternStyleLabel": pattern_style_info(style_id)["label"],
+        "variations": variations,
+        "favouriteVariationId": session.get("favouriteVariationId"),
         "isOwner": bool(actor_key and session.get("ownerKey") == actor_key),
         "isParticipant": me is not None,
         "me": me,
@@ -597,75 +703,127 @@ async def _run_session_blend(ctx: AppContext, code: str) -> None:
             opacity=1.0,
             intensity=1.0,
         )
-        direction, analysis_usage = await ctx.engine.harmonise_collage(
-            [complete_input], theme, controls
-        )
-        analysis_usage.operation = "harmonise_collage"
-        await _record_usage(ctx, analysis_usage)
-        direction = _sanitise_direction(direction, [complete_input])
+        style_id = str(session.get("patternStyle") or DEFAULT_PATTERN_STYLE)
+        style = pattern_style_info(style_id)
+        try:
+            requested_count = int(session.get("variationCount") or 1)
+        except (TypeError, ValueError):
+            requested_count = 1
+        variation_count = max(1, min(VARIATION_COUNT_MAX, requested_count))
         collage_model = getattr(ctx.engine, "collage_image_model", ctx.engine.image_model)
-        harmonisation_payload = direction.model_dump()
-        harmonisation_payload["analysisModel"] = ctx.engine.text_model
-        harmonisation_payload["artworkModel"] = collage_model
 
-        # Save the Gemini art direction too. A later image-quota retry can keep
-        # showing the saved canvas and analysis while waiting for quota.
-        await ctx.repo.update_session(
-            code,
-            {
-                "blendStage": "generating",
-                "harmonisation": harmonisation_payload,
-                "updatedAt": now_iso(),
-            },
-        )
-        artwork = await ctx.engine.generate_collage_artwork(
-            combined_png, direction, theme, controls
-        )
-        artwork.usage.operation = "generate_collage_artwork"
-        await _record_usage(ctx, artwork.usage)
-        final_bytes, final_width, final_height = await asyncio.to_thread(
-            normalise_final_artwork, artwork.data
-        )
+        # Generate each variation from the SAME combined collaborative canvas.
+        # The image calls run one at a time to respect the memory limit.
+        new_variations: list[dict[str, Any]] = []
+        harmonisation_payload: dict[str, Any] | None = None
+        for variation_index in range(variation_count):
+            variation_controls = dict(controls)
+            variation_controls.update(
+                {
+                    "patternStyle": style["id"],
+                    "patternStyleLabel": style["label"],
+                    "patternStyleBrief": style["brief"],
+                    "variationIndex": variation_index,
+                    "variationCount": variation_count,
+                    "variationTotal": variation_count,
+                    "variationDirective": VARIATION_DIRECTIVES[
+                        variation_index % len(VARIATION_DIRECTIVES)
+                    ],
+                    "variationSeed": variation_seed(f"{seed}:variation:{variation_index}"),
+                }
+            )
+            direction, analysis_usage = await ctx.engine.harmonise_collage(
+                [complete_input], theme, variation_controls
+            )
+            analysis_usage.operation = "harmonise_collage"
+            await _record_usage(ctx, analysis_usage)
+            direction = _sanitise_direction(direction, [complete_input])
+            direction_payload = direction.model_dump()
+            direction_payload["analysisModel"] = ctx.engine.text_model
+            direction_payload["artworkModel"] = collage_model
+            if harmonisation_payload is None:
+                harmonisation_payload = direction_payload
 
-        await ctx.repo.update_session(
-            code,
-            {"blendStage": "finishing", "updatedAt": now_iso()},
-        )
-        final_path = f"sketches/collages/{code}/artwork-v{version}-{token}.png"
-        final_url = await ctx.storage.put_bytes(final_path, final_bytes, "image/png")
+            # Save the Gemini art direction too. A later image-quota retry can
+            # keep showing the saved canvas and analysis while waiting for quota.
+            await ctx.repo.update_session(
+                code,
+                {
+                    "blendStage": "generating",
+                    "harmonisation": direction_payload,
+                    "updatedAt": now_iso(),
+                },
+            )
+            artwork = await ctx.engine.generate_collage_artwork(
+                combined_png, direction, theme, variation_controls
+            )
+            artwork.usage.operation = "generate_collage_artwork"
+            await _record_usage(ctx, artwork.usage)
+            final_bytes, final_width, final_height = await asyncio.to_thread(
+                normalise_final_artwork, artwork.data
+            )
 
-        finished_at = now_iso()
-        artwork_model = artwork.usage.model or collage_model
-        artwork_provider = artwork.usage.provider or "gemini"
-        harmonisation_mode = "gemini" if artwork_provider == "gemini" else f"gemini+{artwork_provider}"
-        harmonisation_payload["artworkModel"] = artwork_model
-        final_artwork = {
-            "url": final_url,
-            "imagePath": final_path,
-            "width": final_width,
-            "height": final_height,
-            "mimeType": "image/png",
-            "fileSize": len(final_bytes),
-            "createdAt": finished_at,
-            "version": version,
-            "harmonisationMode": harmonisation_mode,
-            "engineMode": ctx.engine.mode,
-            "model": artwork_model,
-            "title": direction.title,
-            "artDirection": direction.art_direction,
-            "harmonisationError": None,
-        }
+            await ctx.repo.update_session(
+                code,
+                {"blendStage": "finishing", "updatedAt": now_iso()},
+            )
+            final_path = f"sketches/collages/{code}/variation-{variation_index + 1}-v{version}-{token}.png"
+            final_url = await ctx.storage.put_bytes(final_path, final_bytes, "image/png")
+            finished_at = now_iso()
+            artwork_model = artwork.usage.model or collage_model
+            artwork_provider = artwork.usage.provider or "gemini"
+            harmonisation_mode = "gemini" if artwork_provider == "gemini" else f"gemini+{artwork_provider}"
+            direction_payload["artworkModel"] = artwork_model
+            variation = {
+                "id": uuid.uuid4().hex,
+                "number": variation_index + 1,
+                "url": final_url,
+                "imagePath": final_path,
+                "width": final_width,
+                "height": final_height,
+                "mimeType": "image/png",
+                "fileSize": len(final_bytes),
+                "createdAt": finished_at,
+                "version": version,
+                "harmonisationMode": harmonisation_mode,
+                "engineMode": ctx.engine.mode,
+                "model": artwork_model,
+                "title": direction.title,
+                "artDirection": direction.art_direction,
+                "patternStyle": style["id"],
+                "patternStyleLabel": style["label"],
+                "variationBrief": variation_controls["variationDirective"],
+                "isFavourite": False,
+            }
+            new_variations.append(variation)
+            # Store each variation separately and keep the session usable while
+            # the remaining variations are generated.
+            await ctx.repo.update_session(
+                code,
+                {
+                    "variations": new_variations,
+                    "harmonisation": direction_payload,
+                    "updatedAt": finished_at,
+                },
+            )
+
+        if not new_variations:
+            raise ProviderError("No variations were generated. Try again.", code="no_variations")
+
+        favourite = new_variations[0]
+        favourite["isFavourite"] = True
+        final_artwork = _final_from_variation(favourite)
         catalogue_entry = {
             "version": version,
-            "title": direction.title,
-            "imageUrl": final_url,
-            "width": final_width,
-            "height": final_height,
-            "fileSize": len(final_bytes),
-            "createdAt": finished_at,
-            "harmonisationMode": harmonisation_mode,
-            "model": artwork_model,
-            "artDirection": direction.art_direction,
+            "title": favourite["title"],
+            "imageUrl": favourite["url"],
+            "width": favourite["width"],
+            "height": favourite["height"],
+            "fileSize": favourite["fileSize"],
+            "createdAt": favourite["createdAt"],
+            "harmonisationMode": favourite["harmonisationMode"],
+            "model": favourite["model"],
+            "artDirection": favourite["artDirection"],
         }
         history = [entry for entry in (session.get("artworkHistory") or []) if isinstance(entry, dict)]
         history.append(catalogue_entry)
@@ -676,6 +834,8 @@ async def _run_session_blend(ctx: AppContext, code: str) -> None:
             {
                 "status": "ready",
                 "mode": ctx.engine.mode,
+                "variations": new_variations,
+                "favouriteVariationId": favourite["id"],
                 "finalArtwork": final_artwork,
                 "harmonisation": harmonisation_payload,
                 "artworkHistory": history,
@@ -684,11 +844,11 @@ async def _run_session_blend(ctx: AppContext, code: str) -> None:
                 "blendError": None,
                 "blendErrorCode": None,
                 "blendVersion": version,
-                "blendedAt": finished_at,
+                "blendedAt": favourite["createdAt"],
                 "artworkStale": False,
                 "blendedContributionIds": [layer.id for layer in layers],
                 "statusBeforeBlend": None,
-                "updatedAt": finished_at,
+                "updatedAt": now_iso(),
             },
         )
     except Exception as exc:  # noqa: BLE001 - keep the session usable and report the API error

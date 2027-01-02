@@ -327,6 +327,15 @@ class SessionSettingsRequest(BaseModel):
     contributionSettings: list[ContributionSetting] = Field(default_factory=list, max_length=60)
 
 
+class CollabBlendRequest(BaseModel):
+    """Options for one collaborative generation request."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    variationCount: int = Field(default=2, ge=2, le=4)
+    patternStyle: str = Field(default="abstract-geometric", max_length=40)
+
+
 # --------------------------------------------------------------------------- #
 # Abstract collaborative collage: AI art direction                             #
 # --------------------------------------------------------------------------- #

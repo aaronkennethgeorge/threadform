@@ -18,6 +18,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Users,
   X,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import {
   getCollabSessionPreview,
   joinCollabSession,
   removeCollabContribution,
+  setCollabFavouriteVariation,
   updateCollabSettings,
 } from "@/lib/api";
 import { backoffDelay, isProbablyOffline, logSafe } from "@/lib/resilience";
@@ -48,12 +50,29 @@ import type {
 } from "@/lib/types";
 
 const BLEND_STAGES: Record<string, string> = {
-  reading: "Warming up the blend…",
-  combining: "Combining everyone's layers into one complete canvas…",
-  harmonising: "Gemini is analysing composition, colour harmony and pattern continuity…",
-  generating: "Cloudflare FLUX is painting the premium textile artwork…",
-  finishing: "Preparing the high-resolution print file…",
+  reading: "Warming up the generation…",
+  combining: "Combining everyone's drawings into ONE unified artwork…",
+  harmonising: "Gemini is reading the combined artwork and planning the variations…",
+  generating: "Generating your distinct artistic variations from the combined canvas…",
+  finishing: "Preparing the high-resolution print files…",
 };
+
+const VARIATION_OPTIONS = [2, 3, 4] as const;
+
+const PATTERN_STYLES: { id: string; label: string }[] = [
+  { id: "abstract-geometric", label: "Abstract geometric" },
+  { id: "organic-flowing", label: "Organic flowing" },
+  { id: "experimental-mixed-media", label: "Experimental mixed-media" },
+  { id: "layered-textile", label: "Layered textile-inspired" },
+  { id: "asymmetric", label: "Asymmetric compositions" },
+  { id: "bold-editorial", label: "Bold editorial" },
+  { id: "surreal", label: "Surreal artistic" },
+  { id: "minimalist", label: "Minimalist" },
+];
+
+function patternStyleLabel(styleId: string | undefined): string {
+  return PATTERN_STYLES.find((style) => style.id === styleId)?.label ?? "Abstract geometric";
+}
 
 const COMPOSITIONS: { id: CollabComposition; label: string; detail: string }[] = [
   { id: "balanced", label: "Balanced", detail: "Clean overlap" },
@@ -121,6 +140,10 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
 
+  const [variationCount, setVariationCount] = useState(2);
+  const [patternStyle, setPatternStyle] = useState("abstract-geometric");
+  const [favouriteBusy, setFavouriteBusy] = useState<string | null>(null);
+  const optionsSyncedRef = useRef("");
   const [artistName, setArtistName] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newBrief, setNewBrief] = useState("");
@@ -154,6 +177,18 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
   useEffect(() => {
     setJoinCode(initialCode);
   }, [initialCode]);
+
+  // Load the saved variation count and pattern style once per session.
+  useEffect(() => {
+    if (!session || optionsSyncedRef.current === session.code) return;
+    optionsSyncedRef.current = session.code;
+    if (session.variationCount >= 2 && session.variationCount <= 4) {
+      setVariationCount(session.variationCount);
+    }
+    if (PATTERN_STYLES.some((style) => style.id === session.patternStyle)) {
+      setPatternStyle(session.patternStyle);
+    }
+  }, [session]);
 
   // Enter an invited session or request a display name.
   useEffect(() => {
@@ -534,7 +569,7 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
     setActionError(null);
     blendRequestedRef.current = true;
     try {
-      const updated = await blendCollabSession(session.code);
+      const updated = await blendCollabSession(session.code, { variationCount, patternStyle });
       setSession(updated);
     } catch (err) {
       blendRequestedRef.current = false;
@@ -550,6 +585,20 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
     } finally {
       blendLockRef.current = false;
       setBlendingLocal(false);
+    }
+  };
+
+  const handleFavourite = async (variationId: string) => {
+    if (!session || favouriteBusy) return;
+    setFavouriteBusy(variationId);
+    setActionError(null);
+    try {
+      const updated = await setCollabFavouriteVariation(session.code, variationId);
+      setSession(updated);
+    } catch (err) {
+      setActionError(errorText(err, "The favourite variation could not be saved. Try again."));
+    } finally {
+      setFavouriteBusy(null);
     }
   };
 
@@ -926,6 +975,29 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
       /image generation|image model|textile artwork/i.test(blendError || ""));
   const savedCombinedCanvas = session.combinedCanvas;
   const shareUrl = inviteLink || `${origin}/studio/collab?session=${session.code}`;
+  const resultVariations =
+    session.variations.length > 0
+      ? session.variations
+      : finalArtwork
+        ? [
+            {
+              id: "legacy-final",
+              number: 1,
+              url: finalArtwork.url,
+              width: finalArtwork.width,
+              height: finalArtwork.height,
+              mimeType: finalArtwork.mimeType,
+              fileSize: finalArtwork.fileSize,
+              version: finalArtwork.version,
+              title: finalArtwork.title,
+              patternStyleLabel: patternStyleLabel(session.patternStyle),
+              isFavourite: true,
+            },
+          ]
+        : [];
+  const canPickFavourite = session.variations.length > 1;
+  const activeVariationCount = session.variationCount || variationCount;
+  const activePatternStyle = session.patternStyle || patternStyle;
 
   return (
     <section className="mx-auto max-w-[1600px] px-5 pb-24 pt-28 md:px-10 md:pt-36">
@@ -1163,6 +1235,9 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                     <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-bone-dim">
                       {BLEND_STAGES[session.blendStage || "reading"] || BLEND_STAGES.reading}
                     </p>
+                    <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#c4b5fd]">
+                      {activeVariationCount} variations · {patternStyleLabel(activePatternStyle)}
+                    </p>
                   </div>
                   <div className="h-1 w-56 overflow-hidden rounded-full bg-white/10">
                     <div
@@ -1177,12 +1252,69 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
             {/* Central BLEND ALL action */}
             <div className="mt-5 px-1 pb-1">
               <div className="relative rounded-[24px] border border-[#8f7bff]/35 bg-gradient-to-br from-[#8f7bff]/15 via-[#16151f] to-[#d8f26b]/10 p-4 sm:p-5">
+                <div className="mb-4 grid gap-4 border-b border-white/10 pb-4 sm:grid-cols-2">
+                  <div>
+                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim">
+                      Number of variations
+                    </span>
+                    <div className="mt-2 flex gap-2" role="group" aria-label="Number of variations">
+                      {VARIATION_OPTIONS.map((count) => {
+                        const active = variationCount === count;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setVariationCount(count)}
+                            disabled={isBlending}
+                            className={`min-w-[64px] flex-1 rounded-xl border px-3 py-2.5 font-mono text-sm font-semibold transition-colors disabled:opacity-50 ${
+                              active
+                                ? "border-[#d8f26b] bg-[#d8f26b]/20 text-[#e7f6a6]"
+                                : "border-white/15 bg-white/[0.03] text-bone-dim hover:border-white/40 hover:text-bone"
+                            }`}
+                          >
+                            {count}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-bone-faint">
+                      Each variation uses the same combined collaborative artwork.
+                    </p>
+                  </div>
+                  <div>
+                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-bone-dim">
+                      Pattern style
+                    </span>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="Pattern style">
+                      {PATTERN_STYLES.map((style) => {
+                        const active = patternStyle === style.id;
+                        return (
+                          <button
+                            key={style.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setPatternStyle(style.id)}
+                            disabled={isBlending}
+                            className={`rounded-lg border px-2.5 py-2 text-left text-[11px] leading-tight transition-colors disabled:opacity-50 ${
+                              active
+                                ? "border-[#8f7bff] bg-[#8f7bff]/25 text-bone"
+                                : "border-white/12 bg-white/[0.02] text-bone-dim hover:border-white/35 hover:text-bone"
+                            }`}
+                          >
+                            {style.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
                   <div className="min-w-0 flex-1">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#d8f26b]">Blend contributions</p>
+                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#d8f26b]">Generate artwork</p>
                     <p className="mt-1 text-sm leading-relaxed text-bone-dim">
-                      Gemini analyses the complete combined canvas and writes the art direction. Cloudflare
-                      FLUX turns it into one polished, high-resolution abstract textile artwork.
+                      All drawings combine into ONE artwork. Press Generate to receive {variationCount} distinct{" "}
+                      {patternStyleLabel(patternStyle).toLowerCase()} interpretations of that same combined work.
                     </p>
                   </div>
                   <button
@@ -1200,18 +1332,18 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
                     ) : (
                       <Sparkles size={20} aria-hidden="true" />
                     )}
-                    {isBlending ? "Blending…" : blendError ? "Retry BLEND ALL" : "Blend all"}
+                    {isBlending ? "Generating…" : blendError ? "Retry generate" : "Generate"}
                   </button>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed text-bone-faint">
                   <span>
                     {session.contributionCount === 0
-                      ? "Add at least one layer to unlock BLEND ALL."
+                      ? "Add at least one layer to unlock Generate."
                       : isBlending
                         ? BLEND_STAGES[session.blendStage || "reading"] || BLEND_STAGES.reading
                         : session.artworkStale
-                          ? "The canvas changed since the last blend. Press BLEND ALL to update the artwork."
-                          : "Gemini analyses the full composition, then Cloudflare FLUX creates a print-ready PNG. If the image allowance is used up, your complete canvas is saved and no placeholder artwork is shown."}
+                          ? "The canvas changed since the last generation. Press Generate to create new variations."
+                          : "Gemini reads the complete combined artwork, then the image model creates the selected variations. If the image allowance is used up, your complete canvas is saved and no placeholder artwork is shown."}
                   </span>
                 </div>
               </div>
@@ -1388,6 +1520,89 @@ export function CollaborationClient({ initialCode }: CollaborationClientProps) {
               </span>
             </div>
           </div>
+
+          {resultVariations.length > 0 ? (
+            <div className="mt-8">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-bone-dim">
+                  Results · {resultVariations.length} {resultVariations.length === 1 ? "variation" : "variations"} from one combined artwork
+                </p>
+                <span className="rounded-full border border-white/15 px-3 py-1 font-mono text-[9px] uppercase tracking-[0.12em] text-bone-dim">
+                  {patternStyleLabel(session.patternStyle)}
+                </span>
+              </div>
+              <div
+                className={`grid gap-4 ${
+                  resultVariations.length >= 3 ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-2"
+                }`}
+              >
+                {resultVariations.map((variation) => {
+                  const isFavourite = session.variations.length > 0 ? variation.isFavourite : true;
+                  return (
+                    <article
+                      key={variation.id}
+                      className={`overflow-hidden rounded-[24px] border bg-[#0f0f15] transition-colors ${
+                        isFavourite ? "border-[#d8f26b]/70" : "border-white/12"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightbox({
+                            url: variation.url,
+                            title: variation.title || `Variation ${variation.number}`,
+                            version: variation.version,
+                          })
+                        }
+                        className="relative block aspect-[4/5] w-full overflow-hidden bg-[#0d0d12]"
+                      >
+                        <SafeImage
+                          src={variation.url}
+                          alt={`Variation ${variation.number}: ${variation.title || "Textile artwork"}`}
+                          fallbackLabel="Variation could not be loaded"
+                          className="block h-full w-full object-cover"
+                        />
+                        <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-white/20 bg-black/55 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.12em] text-white backdrop-blur-sm">
+                          Variation {variation.number}
+                        </span>
+                        {isFavourite ? (
+                          <span className="pointer-events-none absolute right-3 top-3 inline-flex items-center gap-1 rounded-full border border-[#d8f26b]/60 bg-black/60 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.12em] text-[#e7f6a6] backdrop-blur-sm">
+                            <Star size={10} aria-hidden="true" />
+                            Favourite
+                          </span>
+                        ) : null}
+                      </button>
+                      <div className="p-3">
+                        <p className="truncate text-sm text-bone">{variation.title || "Untitled variation"}</p>
+                        <p className="mt-0.5 truncate font-mono text-[9px] uppercase tracking-[0.12em] text-bone-faint">
+                          {variation.patternStyleLabel || patternStyleLabel(session.patternStyle)}
+                        </p>
+                        {canPickFavourite ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleFavourite(variation.id)}
+                            disabled={isFavourite || favouriteBusy !== null}
+                            className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
+                              isFavourite
+                                ? "border-[#d8f26b]/50 bg-[#d8f26b]/10 text-[#e7f6a6]"
+                                : "border-white/20 text-bone-dim hover:border-[#8f7bff] hover:text-bone disabled:opacity-50"
+                            }`}
+                          >
+                            {favouriteBusy === variation.id ? (
+                              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Star size={12} aria-hidden="true" />
+                            )}
+                            {isFavourite ? "Favourite selected" : "Choose as favourite"}
+                          </button>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
 
           <div className="mt-8 grid gap-8 lg:grid-cols-12 lg:gap-10">
             <div className="lg:col-span-8">

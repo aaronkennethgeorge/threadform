@@ -17,7 +17,7 @@ const BLEND_MODES: Record<string, GlobalCompositeOperation> = {
   lighten: "lighten",
   darken: "darken",
 };
-const MODE_ORDER = ["normal", "multiply", "screen", "overlay", "soft_light", "hard_light", "lighten", "darken"];
+const MODE_ORDER = ["normal", "multiply", "normal", "darken"];
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -106,9 +106,9 @@ function drawContribution(
   const composition: CollabComposition = settings.composition;
   const compScale = { balanced: 1, layered: 1.08, bold: 1.25, airy: 0.86 }[composition] ?? 1;
   const seed = hashString(contribution.id);
-  const angle = (((seed % 25) - 12) + (echo ? 18 : 0)) * (Math.PI / 180) * (echo ? -1 : 1);
-  const maxW = CANVAS_WIDTH * 0.64 * compScale;
-  const maxH = CANVAS_HEIGHT * 0.68 * compScale;
+  const angle = (((seed % 41) - 20) + (echo ? 16 : 0)) * (Math.PI / 180) * (echo ? -1 : 1);
+  const maxW = CANVAS_WIDTH * 0.56 * compScale;
+  const maxH = CANVAS_HEIGHT * 0.58 * compScale;
   const factor = Math.min(maxW / image.naturalWidth, maxH / image.naturalHeight) * (0.9 + (seed % 20) / 100);
   const w = Math.max(40, image.naturalWidth * factor);
   const h = Math.max(40, image.naturalHeight * factor);
@@ -119,19 +119,29 @@ function drawContribution(
     globalOpacity *
     (contribution.opacity / 100) *
     (0.58 + 0.42 * (settings.intensity / 100));
-  if (echo) alpha *= 0.46;
+  if (echo) alpha *= 0.32;
 
-  const offsetScale = composition === "airy" ? 1.22 : 1;
-  const columns = Math.max(2, Math.round(Math.sqrt(Math.max(1, total))));
-  const gridX = ((index % columns) - (columns - 1) / 2) / Math.max(1, columns);
-  const gridY = (Math.floor(index / columns) - Math.max(0, Math.floor((total - 1) / columns)) / 2) / Math.max(1, columns);
-  const jitterX = (((seed >> 4) % 100) / 100 - 0.5) * 0.07 * CANVAS_WIDTH;
-  const jitterY = (((seed >> 9) % 100) / 100 - 0.5) * 0.06 * CANVAS_HEIGHT;
-  const cx = CANVAS_WIDTH / 2 + (gridX * 1.15) * CANVAS_WIDTH * offsetScale + jitterX;
-  const cy = CANVAS_HEIGHT / 2 + (gridY * 1.05) * CANVAS_HEIGHT * offsetScale + jitterY;
+  // Overlap every layer around the centre in a tight spiral so the drawings
+  // blend into ONE artwork instead of separate boxes.
+  const spiralScale = { balanced: 1, layered: 1.12, bold: 0.72, airy: 1.35 }[composition] ?? 1;
+  let cx = CANVAS_WIDTH / 2;
+  let cy = CANVAS_HEIGHT / 2;
+  if (total > 1) {
+    const progress = (index + 1) / total;
+    let theta = index * 2.399963 + ((seed % 360) / 180) * Math.PI * 0.15;
+    let radius = (0.22 + 0.42 * Math.sqrt(progress)) * spiralScale;
+    if (echo) {
+      theta += 2.4;
+      radius *= 1.25;
+    }
+    const jitterX = (((seed >> 4) % 100) / 100 - 0.5) * 0.05 * CANVAS_WIDTH;
+    const jitterY = (((seed >> 9) % 100) / 100 - 0.5) * 0.04 * CANVAS_HEIGHT;
+    cx = CANVAS_WIDTH / 2 + Math.cos(theta) * radius * CANVAS_WIDTH * 0.62 + jitterX;
+    cy = CANVAS_HEIGHT / 2 + Math.sin(theta) * radius * CANVAS_HEIGHT * 0.48 + jitterY;
+  }
 
   let mode = MODE_ORDER[(seed + index) % MODE_ORDER.length] ?? "normal";
-  if (echo) mode = mode === "soft_light" ? "screen" : "soft_light";
+  if (echo) mode = "multiply";
 
   ctx.save();
   ctx.translate(cx, cy);
